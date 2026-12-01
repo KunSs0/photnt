@@ -42,8 +42,8 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "hardenedRuntime": true,
-      "entitlements": "entitlements.plist",
+      "hardenedRuntime": false,
+      "entitlements": null,
       "signingIdentity": null,
       "providerShortName": null
     },
