@@ -88,6 +88,8 @@
 photnt/
 ├─ ARCHITECTURE.md              # 本文档
 ├─ README.md                    # 快速开始 + 索引
+├─ .gitignore                   # 依赖 / 构建产物 / 密钥不入库
+├─ .gitattributes               # 统一 LF，二进制资产不做文本转换
 ├─ .github/workflows/
 │  ├─ ci.yml                    # PR 质量门
 │  └─ release.yml               # tag 触发 Windows + macOS 发版
