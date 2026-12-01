@@ -34,9 +34,23 @@ pub fn run() {
                 storage: Arc::new(storage),
                 runtime: Arc::new(JobRuntime::default()),
             });
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::auth::auth_public_settings,
+            commands::auth::auth_current_user,
+            commands::auth::auth_register,
+            commands::auth::auth_login,
+            commands::auth::auth_login_2fa,
+            commands::auth::auth_provision_key,
+            commands::auth::sub_service_models,
+            commands::auth::sub_service_status,
+            commands::auth::auth_logout,
             commands::settings::settings_get,
             commands::settings::settings_save,
             commands::settings::provider_probe,
@@ -44,7 +58,9 @@ pub fn run() {
             commands::secrets::secret_has,
             commands::library::asset_import,
             commands::library::asset_import_folder,
+            commands::library::asset_save_node_output,
             commands::library::asset_list,
+            commands::session::retouch_skills_list,
             commands::session::session_list,
             commands::session::session_create,
             commands::session::session_rename,

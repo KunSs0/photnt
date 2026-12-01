@@ -156,7 +156,7 @@ export function BatchPage() {
                       : "border-transparent bg-transparent hover:bg-hover",
                   )}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex h-5 items-center justify-between gap-2">
                     <span className="truncate text-xs font-medium text-fg-primary">
                       {b.name}
                     </span>
@@ -166,7 +166,7 @@ export function BatchPage() {
                         e.stopPropagation();
                         void deleteBatch(b.id);
                       }}
-                      className="hidden h-5 w-5 items-center justify-center rounded text-fg-muted hover:text-danger group-hover:inline-flex cursor-pointer"
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-muted opacity-0 pointer-events-none transition-opacity hover:text-danger group-hover:opacity-100 group-hover:pointer-events-auto cursor-pointer"
                       title="删除批次"
                     >
                       <Trash2 className="h-3 w-3" />

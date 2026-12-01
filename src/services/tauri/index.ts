@@ -5,6 +5,10 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   Asset,
+  Auth2FaRequest,
+  AuthCredentialsRequest,
+  AuthLoginOutcome,
+  AuthUser,
   BatchCreateRequest,
   BatchCreatedResponse,
   BatchEventPayload,
@@ -18,8 +22,12 @@ import type {
   NodeSubmitRequest,
   Preset,
   ProbeResult,
+  PublicSiteSettings,
   QueueJobItem,
+  RetouchSkill,
   Session,
+  SubServiceModelsResponse,
+  SubServiceStatus,
   TaskNode,
 } from "@/types/domain";
 
@@ -49,6 +57,37 @@ export function toAssetUrl(localPath: string): string {
 }
 
 export const tauriService = {
+  // Auth (Sub2API /api/v1/* with single-flight refresh & local SQLite fallback)
+  getPublicSiteSettings(serverUrl?: string | null): Promise<PublicSiteSettings> {
+    return invoke<PublicSiteSettings>("auth_public_settings", {
+      serverUrl: serverUrl ?? null,
+    });
+  },
+  getCurrentUser(): Promise<AuthUser | null> {
+    return invoke<AuthUser | null>("auth_current_user");
+  },
+  registerUser(req: AuthCredentialsRequest): Promise<AuthLoginOutcome> {
+    return invoke<AuthLoginOutcome>("auth_register", { req });
+  },
+  loginUser(req: AuthCredentialsRequest): Promise<AuthLoginOutcome> {
+    return invoke<AuthLoginOutcome>("auth_login", { req });
+  },
+  login2Fa(req: Auth2FaRequest): Promise<AuthLoginOutcome> {
+    return invoke<AuthLoginOutcome>("auth_login_2fa", { req });
+  },
+  provisionDesktopKey(): Promise<SubServiceStatus> {
+    return invoke<SubServiceStatus>("auth_provision_key");
+  },
+  fetchSubServiceModels(): Promise<SubServiceModelsResponse> {
+    return invoke<SubServiceModelsResponse>("sub_service_models");
+  },
+  getSubServiceStatus(): Promise<SubServiceStatus> {
+    return invoke<SubServiceStatus>("sub_service_status");
+  },
+  logoutUser(): Promise<void> {
+    return invoke<void>("auth_logout");
+  },
+
   // Settings & Keyring
   getSettings(): Promise<AppSettings> {
     return invoke<AppSettings>("settings_get");
@@ -56,15 +95,9 @@ export const tauriService = {
   saveSettings(settings: AppSettings): Promise<void> {
     return invoke<void>("settings_save", { settings });
   },
-  probeProvider(params?: {
-    baseUrl?: string;
-    model?: string;
-    apiKey?: string;
-  }): Promise<ProbeResult> {
+  probeProvider(params?: { model?: string }): Promise<ProbeResult> {
     return invoke<ProbeResult>("provider_probe", {
-      baseUrl: params?.baseUrl ?? null,
       model: params?.model ?? null,
-      apiKey: params?.apiKey ?? null,
     });
   },
   setSecret(account: string, secret: string): Promise<void> {
@@ -74,7 +107,10 @@ export const tauriService = {
     return invoke<boolean>("secret_has", { account });
   },
 
-  // Sessions & Nodes
+  // Sessions & Nodes & Retouch Skills
+  listRetouchSkills(): Promise<RetouchSkill[]> {
+    return invoke<RetouchSkill[]>("retouch_skills_list");
+  },
   listSessions(): Promise<Session[]> {
     return invoke<Session[]>("session_list");
   },
@@ -106,6 +142,15 @@ export const tauriService = {
   },
   importFolder(folderPath: string): Promise<Asset[]> {
     return invoke<Asset[]>("asset_import_folder", { folderPath });
+  },
+  saveNodeOutputToLibrary(
+    nodeId: string,
+    customName?: string | null,
+  ): Promise<Asset> {
+    return invoke<Asset>("asset_save_node_output", {
+      nodeId,
+      customName: customName ?? null,
+    });
   },
   listAssets(): Promise<Asset[]> {
     return invoke<Asset[]>("asset_list");

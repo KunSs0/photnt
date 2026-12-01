@@ -2,12 +2,17 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use tauri::async_runtime::JoinHandle;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
-/// 全局并发闸门与会话内单活任务控制器
+use crate::models::SubServiceStatus;
+
+/// 全局并发闸门、会话单活控制器、认证单飞刷新锁与实时子服务状态（不持久化）
 pub struct JobRuntime {
     semaphore: Arc<Semaphore>,
     active_handles: Mutex<HashMap<String, JoinHandle<()>>>,
+    auth_refresh_lock: Arc<AsyncMutex<()>>,
+    key_ensure_lock: Arc<AsyncMutex<()>>,
+    service_status: Mutex<SubServiceStatus>,
 }
 
 impl JobRuntime {
@@ -15,6 +20,30 @@ impl JobRuntime {
         Self {
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
             active_handles: Mutex::new(HashMap::new()),
+            auth_refresh_lock: Arc::new(AsyncMutex::new(())),
+            key_ensure_lock: Arc::new(AsyncMutex::new(())),
+            service_status: Mutex::new(SubServiceStatus::ready()),
+        }
+    }
+
+    pub fn auth_refresh_lock(&self) -> Arc<AsyncMutex<()>> {
+        Arc::clone(&self.auth_refresh_lock)
+    }
+
+    pub fn key_ensure_lock(&self) -> Arc<AsyncMutex<()>> {
+        Arc::clone(&self.key_ensure_lock)
+    }
+
+    pub fn get_service_status(&self) -> SubServiceStatus {
+        self.service_status
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| SubServiceStatus::ready())
+    }
+
+    pub fn set_service_status(&self, status: SubServiceStatus) {
+        if let Ok(mut guard) = self.service_status.lock() {
+            *guard = status;
         }
     }
 

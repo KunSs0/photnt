@@ -1,17 +1,18 @@
 import { useState } from "react";
 import {
-  FolderKanban,
   Images,
   Layers,
-  ListTodo,
+  LogOut,
   MessageSquare,
   Plus,
   Settings,
   Trash2,
+  User,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/authStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 
@@ -22,17 +23,6 @@ interface SessionSidebarProps {
   onNavigate: (route: AppRoute) => void;
   onOpenSettings: () => void;
 }
-
-const NAV_ITEMS: Array<{
-  id: AppRoute;
-  label: string;
-  icon: typeof MessageSquare;
-}> = [
-  { id: "sessions", label: "创作会话", icon: MessageSquare },
-  { id: "library", label: "素材库", icon: Images },
-  { id: "batch", label: "批量生产", icon: FolderKanban },
-  { id: "queue", label: "全局队列", icon: ListTodo },
-];
 
 export function SessionSidebar({
   activeRoute,
@@ -46,6 +36,8 @@ export function SessionSidebar({
   const renameSession = useSessionStore((s) => s.renameSession);
   const deleteSession = useSessionStore((s) => s.deleteSession);
   const hasApiKey = useSettingsStore((s) => s.hasApiKey);
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -73,30 +65,6 @@ export function SessionSidebar({
           v0.1
         </span>
       </div>
-
-      {/* Primary navigation */}
-      <nav className="border-b border-border-subtle p-2 space-y-0.5">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeRoute === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onNavigate(item.id)}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
-                active
-                  ? "bg-active text-fg-primary"
-                  : "text-fg-secondary hover:bg-hover hover:text-fg-primary",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
 
       {/* New session action */}
       <div className="p-2.5 pb-1.5">
@@ -138,7 +106,7 @@ export function SessionSidebar({
                   setEditingTitle(session.title);
                 }}
                 className={cn(
-                  "group flex items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-xs transition-colors cursor-pointer",
+                  "group flex h-9 items-center justify-between gap-2 rounded-[6px] px-2.5 text-xs transition-colors cursor-pointer",
                   active
                     ? "bg-active text-fg-primary"
                     : "text-fg-secondary hover:bg-hover hover:text-fg-primary",
@@ -166,7 +134,7 @@ export function SessionSidebar({
                 </div>
 
                 {!isEditing && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-1">
                     <span className="text-[11px] text-fg-muted tabular-nums">
                       {session.nodeCount}
                     </span>
@@ -177,7 +145,7 @@ export function SessionSidebar({
                         e.stopPropagation();
                         void deleteSession(session.id);
                       }}
-                      className="hidden h-5 w-5 items-center justify-center rounded-[4px] text-fg-muted hover:bg-surface hover:text-danger group-hover:inline-flex cursor-pointer"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-[4px] text-fg-muted opacity-0 pointer-events-none transition-opacity hover:bg-surface hover:text-danger group-hover:opacity-100 group-hover:pointer-events-auto cursor-pointer"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -189,8 +157,21 @@ export function SessionSidebar({
         </div>
       </div>
 
-      {/* Bottom settings trigger */}
-      <div className="border-t border-border-subtle p-2.5">
+      {/* Bottom library, settings & account strip */}
+      <div className="space-y-1.5 border-t border-border-subtle p-2.5">
+        <Button
+          variant="ghost"
+          size="md"
+          onClick={() => onNavigate("library")}
+          className={cn(
+            "w-full justify-start px-2.5",
+            activeRoute === "library" && "bg-active text-fg-primary",
+          )}
+        >
+          <Images className="h-3.5 w-3.5" />
+          素材库
+        </Button>
+
         <Button
           variant="ghost"
           size="md"
@@ -199,15 +180,43 @@ export function SessionSidebar({
         >
           <span className="flex items-center gap-2">
             <Settings className="h-3.5 w-3.5" />
-            设置与 Provider
+            设置
           </span>
           {!hasApiKey && (
             <span
-              title="尚未配置 API Key"
+              title="账号授权待刷新"
               className="h-2 w-2 rounded-full bg-warning"
             />
           )}
         </Button>
+
+        {user && (
+          <div className="flex items-center justify-between gap-2 rounded-[6px] border border-border-subtle bg-surface px-2.5 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-border-default bg-app text-fg-secondary">
+                <User className="h-3 w-3" />
+              </div>
+              <div className="min-w-0">
+                <div className="truncate text-xs font-medium text-fg-primary">
+                  {user.username || user.email}
+                </div>
+                {user.authMode === "sub2api" && (
+                  <div className="text-[10px] text-fg-muted tabular-nums">
+                    余额 ${user.balance.toFixed(2)}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              title="退出登录"
+              onClick={() => void logout()}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted transition-colors hover:bg-hover hover:text-danger cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -5,19 +5,24 @@ import {
   type AppRoute,
 } from "@/components/session/SessionSidebar";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
+import { AuthPage } from "@/routes/AuthPage";
 import { BatchPage } from "@/routes/BatchPage";
 import { LibraryPage } from "@/routes/LibraryPage";
 import { QueuePage } from "@/routes/QueuePage";
 import { SessionsPage } from "@/routes/SessionsPage";
 import { isTauriRuntime, tauriService } from "@/services/tauri";
-import { useBatchStore } from "@/stores/batchStore";
+import { useAuthStore } from "@/stores/authStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { Asset, TaskNode } from "@/types/domain";
+import type { Asset } from "@/types/domain";
 
 export function App() {
   const [route, setRoute] = useState<AppRoute>("sessions");
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const user = useAuthStore((s) => s.user);
+  const authChecked = useAuthStore((s) => s.checked);
+  const hydrateAuth = useAuthStore((s) => s.hydrate);
 
   const bootstrap = useSessionStore((s) => s.bootstrap);
   const addInputAssets = useSessionStore((s) => s.addInputAssets);
@@ -25,10 +30,16 @@ export function App() {
   const handleDone = useSessionStore((s) => s.handleDone);
   const handleError = useSessionStore((s) => s.handleError);
   const loadSettings = useSettingsStore((s) => s.load);
-  const setDraftSeed = useBatchStore((s) => s.setDraftSeed);
+  const refreshServiceModels = useSettingsStore((s) => s.refreshServiceModels);
 
   useEffect(() => {
+    void hydrateAuth();
+  }, [hydrateAuth]);
+
+  useEffect(() => {
+    if (!user) return;
     void loadSettings();
+    void refreshServiceModels();
     void bootstrap();
 
     if (!isTauriRuntime()) return;
@@ -50,7 +61,15 @@ export function App() {
     return () => {
       unlistenAll.forEach((fn) => fn());
     };
-  }, [bootstrap, handleDone, handleError, handleProgress, loadSettings]);
+  }, [
+    user,
+    bootstrap,
+    handleDone,
+    handleError,
+    handleProgress,
+    loadSettings,
+    refreshServiceModels,
+  ]);
 
   const handleSendAssetsToSession = (assets: Asset[]) => {
     addInputAssets(assets);
@@ -58,41 +77,32 @@ export function App() {
     toast.info(`已将 ${assets.length} 张素材送入当前会话输入台`);
   };
 
-  const handleStartBatchWithAssets = (assetIds: string[]) => {
-    setDraftSeed({ assetIds });
-    setRoute("batch");
-  };
-
-  const handlePromoteNodeToBatch = (node: TaskNode) => {
-    setDraftSeed({
-      name: `基于 #${node.seq} 批量生产`,
-      promptTemplate: node.prompt,
-      assetIds: node.inputAssets.map((a) => a.id),
-    });
-    setRoute("batch");
-  };
-
   return (
-    <div className="flex h-full w-full overflow-hidden bg-app text-fg-primary">
-      <SessionSidebar
-        activeRoute={route}
-        onNavigate={setRoute}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+    <>
+      {!authChecked ? (
+        <div className="flex h-full w-full items-center justify-center bg-app text-xs text-fg-muted">
+          正在启动 Photnt…
+        </div>
+      ) : !user ? (
+        <AuthPage />
+      ) : (
+        <div className="flex h-full w-full overflow-hidden bg-app text-fg-primary">
+          <SessionSidebar
+            activeRoute={route}
+            onNavigate={setRoute}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
 
-      {route === "sessions" && (
-        <SessionsPage onPromoteNodeToBatch={handlePromoteNodeToBatch} />
-      )}
-      {route === "library" && (
-        <LibraryPage
-          onSendToSession={handleSendAssetsToSession}
-          onStartBatchWithAssets={handleStartBatchWithAssets}
-        />
-      )}
-      {route === "batch" && <BatchPage />}
-      {route === "queue" && <QueuePage />}
+          {route === "sessions" && <SessionsPage />}
+          {route === "library" && (
+            <LibraryPage onSendToSession={handleSendAssetsToSession} />
+          )}
+          {route === "batch" && <BatchPage />}
+          {route === "queue" && <QueuePage />}
 
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+          <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        </div>
+      )}
 
       <Toaster
         theme="dark"
@@ -106,7 +116,7 @@ export function App() {
           },
         }}
       />
-    </div>
+    </>
   );
 }
 

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter};
 
+use crate::commands::auth::recover_service_key_after_401;
 use crate::commands::secrets::{read_secret_internal, DEFAULT_API_KEY_ACCOUNT};
 use crate::image_core::{self, prepare_proxy_png};
 use crate::models::{
@@ -12,7 +13,7 @@ use crate::models::{
     BatchSpecTarget, BatchSummary, BatchUnit, Preset, QueueJobItem,
 };
 use crate::storage::batch_repo::estimate_unit_cost_usd;
-use crate::upstream::openai_images::OpenAiImagesClient;
+use crate::upstream::openai_images::{build_effective_prompt, OpenAiImagesClient};
 use crate::AppState;
 
 const BATCH_PROXY_MAX_SIDE: u32 = 1536;
@@ -173,17 +174,28 @@ pub fn batch_start(
         return Ok(existing);
     }
 
-    let settings = state.storage.get_settings().map_err(|e| e.to_string())?;
-    let api_key = read_secret_internal(DEFAULT_API_KEY_ACCOUNT)?
-        .ok_or_else(|| "尚未配置 API Key，请先在「设置 → Provider」中填入密钥".to_string())?;
+    let svc_status = state.runtime.get_service_status();
+    if !svc_status.available {
+        return Err(svc_status
+            .message
+            .unwrap_or_else(|| "服务暂不可用，请联系管理员".to_string()));
+    }
 
-    let client = OpenAiImagesClient::new(
-        &settings.base_url,
-        api_key,
-        settings.model.clone(),
-        settings.timeout_secs,
-    )
-    .map_err(|e| e.to_string())?;
+    let settings = state.storage.get_settings().map_err(|e| e.to_string())?;
+    let initial_key = read_secret_internal(DEFAULT_API_KEY_ACCOUNT)?;
+
+    let initial_client = match initial_key {
+        Some(api_key) => Some(
+            OpenAiImagesClient::new(
+                &settings.base_url,
+                api_key,
+                settings.model.clone(),
+                settings.timeout_secs,
+            )
+            .map_err(|e| e.to_string())?,
+        ),
+        None => None,
+    };
 
     state
         .storage
@@ -211,6 +223,46 @@ pub fn batch_start(
 
     let task = tauri::async_runtime::spawn(async move {
         let rt_key = batch_runtime_key(&bid);
+        let mut client = match initial_client {
+            Some(c) => c,
+            None => match recover_service_key_after_401(&storage, &runtime).await {
+                Ok(new_key) => {
+                    let latest = storage.get_settings().unwrap_or_else(|_| settings.clone());
+                    match OpenAiImagesClient::new(
+                        &latest.base_url,
+                        new_key,
+                        latest.model,
+                        latest.timeout_secs,
+                    ) {
+                        Ok(c) => c,
+                        Err(_) => {
+                            let _ = storage.set_batch_status(
+                                &bid,
+                                "paused",
+                                Some("SERVICE_UNAVAILABLE"),
+                            );
+                            runtime.unregister(&rt_key);
+                            return;
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = storage.set_batch_status(&bid, "paused", Some("SERVICE_UNAVAILABLE"));
+                    if let Ok(Some(paused)) = storage.get_batch(&bid) {
+                        let _ = app.emit(
+                            "batch://update",
+                            BatchEventPayload {
+                                batch: paused,
+                                unit_id: None,
+                                reason: Some("SERVICE_UNAVAILABLE".to_string()),
+                            },
+                        );
+                    }
+                    runtime.unregister(&rt_key);
+                    return;
+                }
+            },
+        };
 
         loop {
             // 1. 成本熔断前置检查：已花成本 >= 熔断上限则立即暂停整批
@@ -277,21 +329,24 @@ pub fn batch_start(
                 break;
             };
 
-            let api_res = if let Some(ref asset) = unit.asset {
+            let (prepared_upload, primary_ref_dims) = if let Some(ref asset) = unit.asset {
                 match fs::read(&asset.path) {
                     Ok(raw) => {
+                        let mut dims = if asset.width > 0 && asset.height > 0 {
+                            Some((asset.width, asset.height))
+                        } else {
+                            None
+                        };
                         let upload_bytes = match prepare_proxy_png(&raw, BATCH_PROXY_MAX_SIDE) {
-                            Ok((proxy, _, _)) => proxy,
+                            Ok((proxy, pw, ph)) => {
+                                if dims.is_none() {
+                                    dims = Some((pw, ph));
+                                }
+                                proxy
+                            }
                             Err(_) => raw,
                         };
-                        client
-                            .edit_single(
-                                vec![(asset.name.clone(), upload_bytes)],
-                                None,
-                                &unit.prompt,
-                                &unit.params,
-                            )
-                            .await
+                        (Some(vec![(asset.name.clone(), upload_bytes)]), dims)
                     }
                     Err(e) => {
                         let _ = storage.mark_node_failed(
@@ -303,7 +358,90 @@ pub fn batch_start(
                     }
                 }
             } else {
-                client.generate_single(&unit.prompt, &unit.params).await
+                (None, None)
+            };
+
+            let effective_prompt =
+                build_effective_prompt(&unit.prompt, &unit.params, primary_ref_dims);
+
+            let first_res = match prepared_upload {
+                Some(ref imgs) => {
+                    client
+                        .edit_single(
+                            imgs,
+                            None,
+                            &effective_prompt,
+                            &unit.params,
+                            primary_ref_dims,
+                        )
+                        .await
+                }
+                None => {
+                    client
+                        .generate_single(&effective_prompt, &unit.params)
+                        .await
+                }
+            };
+
+            // Key 被删除/失效（401）时自动重新开通并重试该单元一次
+            let api_res = match first_res {
+                Err(ref err) if err.is_auth_error() => {
+                    match recover_service_key_after_401(&storage, &runtime).await {
+                        Ok(new_key) => {
+                            let latest =
+                                storage.get_settings().unwrap_or_else(|_| settings.clone());
+                            match OpenAiImagesClient::new(
+                                &latest.base_url,
+                                new_key,
+                                latest.model,
+                                latest.timeout_secs,
+                            ) {
+                                Ok(new_client) => {
+                                    client = new_client;
+                                    match prepared_upload {
+                                        Some(ref imgs) => {
+                                            client
+                                                .edit_single(
+                                                    imgs,
+                                                    None,
+                                                    &effective_prompt,
+                                                    &unit.params,
+                                                    primary_ref_dims,
+                                                )
+                                                .await
+                                        }
+                                        None => {
+                                            client
+                                                .generate_single(&effective_prompt, &unit.params)
+                                                .await
+                                        }
+                                    }
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Err(msg) => {
+                            let _ = storage.mark_node_failed(&unit.id, "SERVICE_UNAVAILABLE", &msg);
+                            let _ = storage.set_batch_status(
+                                &bid,
+                                "paused",
+                                Some("SERVICE_UNAVAILABLE"),
+                            );
+                            if let Ok(Some(paused)) = storage.get_batch(&bid) {
+                                let _ = app.emit(
+                                    "batch://update",
+                                    BatchEventPayload {
+                                        batch: paused,
+                                        unit_id: Some(unit.id.clone()),
+                                        reason: Some("SERVICE_UNAVAILABLE".to_string()),
+                                    },
+                                );
+                            }
+                            break;
+                        }
+                    }
+                }
+                other => other,
             };
 
             match api_res {
@@ -329,8 +467,23 @@ pub fn batch_start(
                     }
                 }
                 Err(e) => {
-                    // 失败隔离：单 unit 失败不阻塞整批
-                    let _ = storage.mark_node_failed(&unit.id, e.code(), &e.to_string());
+                    let code = e.code();
+                    let _ = storage.mark_node_failed(&unit.id, code, &e.to_string());
+                    // 余额不足时立即暂停批次，不继续重试
+                    if code == "INSUFFICIENT_BALANCE" {
+                        let _ = storage.set_batch_status(&bid, "paused", Some(code));
+                        if let Ok(Some(paused)) = storage.get_batch(&bid) {
+                            let _ = app.emit(
+                                "batch://update",
+                                BatchEventPayload {
+                                    batch: paused,
+                                    unit_id: Some(unit.id.clone()),
+                                    reason: Some(code.to_string()),
+                                },
+                            );
+                        }
+                        break;
+                    }
                 }
             }
 

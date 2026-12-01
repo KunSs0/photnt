@@ -1,9 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Check,
   FolderInput,
   ImagePlus,
-  Layers,
+  Loader2,
   MessageSquarePlus,
   Search,
 } from "lucide-react";
@@ -11,22 +11,19 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { toAssetUrl } from "@/services/tauri";
+import { isTauriRuntime, tauriService, toAssetUrl } from "@/services/tauri";
 import { useLibraryStore } from "@/stores/libraryStore";
 import type { Asset } from "@/types/domain";
 
 interface LibraryPageProps {
   onSendToSession: (assets: Asset[]) => void;
-  onStartBatchWithAssets: (assetIds: string[]) => void;
 }
 
-export function LibraryPage({
-  onSendToSession,
-  onStartBatchWithAssets,
-}: LibraryPageProps) {
+export function LibraryPage({ onSendToSession }: LibraryPageProps) {
   const assets = useLibraryStore((s) => s.assets);
   const selectedIds = useLibraryStore((s) => s.selectedIds);
   const filter = useLibraryStore((s) => s.filter);
+  const importing = useLibraryStore((s) => s.importing);
   const load = useLibraryStore((s) => s.load);
   const setFilter = useLibraryStore((s) => s.setFilter);
   const toggleSelect = useLibraryStore((s) => s.toggleSelect);
@@ -34,10 +31,38 @@ export function LibraryPage({
   const clearSelection = useLibraryStore((s) => s.clearSelection);
   const importFiles = useLibraryStore((s) => s.importFiles);
   const importFolder = useLibraryStore((s) => s.importFolder);
+  const importDroppedPaths = useLibraryStore((s) => s.importDroppedPaths);
+  const [draggingFiles, setDraggingFiles] = useState(false);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | undefined;
+    void tauriService
+      .onFileDrop(
+        (hover) => setDraggingFiles(hover),
+        (paths) => {
+          void importDroppedPaths(paths)
+            .then((count) => {
+              if (count > 0) {
+                toast.success(`已拖入导入 ${count} 张素材（自动 SHA-256 去重）`);
+              }
+            })
+            .catch((err) => {
+              toast.error(err instanceof Error ? err.message : String(err));
+            });
+        },
+      )
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      unlisten?.();
+    };
+  }, [importDroppedPaths]);
 
   const keyword = filter.trim().toLowerCase();
   const filtered = keyword
@@ -89,13 +114,31 @@ export function LibraryPage({
               className="h-7 pl-8 text-xs"
             />
           </div>
-          <Button variant="secondary" size="sm" onClick={() => void handleImportFiles()}>
-            <ImagePlus className="h-3.5 w-3.5" />
-            导入图片
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={importing}
+            onClick={() => void handleImportFiles()}
+          >
+            {importing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ImagePlus className="h-3.5 w-3.5" />
+            )}
+            {importing ? "导入中…" : "导入图片"}
           </Button>
-          <Button variant="primary" size="sm" onClick={() => void handleImportFolder()}>
-            <FolderInput className="h-3.5 w-3.5" />
-            导入文件夹
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={importing}
+            onClick={() => void handleImportFolder()}
+          >
+            {importing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FolderInput className="h-3.5 w-3.5" />
+            )}
+            {importing ? "导入中…" : "导入文件夹"}
           </Button>
         </div>
       </header>
@@ -120,7 +163,7 @@ export function LibraryPage({
           </div>
           <div className="flex items-center gap-2">
             <Button
-              variant="secondary"
+              variant="primary"
               size="sm"
               onClick={() => {
                 onSendToSession(selectedAssets);
@@ -129,17 +172,6 @@ export function LibraryPage({
             >
               <MessageSquarePlus className="h-3.5 w-3.5" />
               送入会话输入台
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                onStartBatchWithAssets(selectedIds);
-                clearSelection();
-              }}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              发起批量生产
             </Button>
           </div>
         </div>
@@ -155,7 +187,7 @@ export function LibraryPage({
             </div>
             <p className="mt-1 text-xs text-fg-muted">
               支持导入单图或整个素材文件夹，自动计算 SHA-256
-              去重并生成缩略图；多选后可直接发起批量生产。
+              去重并生成缩略图；多选后可一键送入当前会话使用。
             </p>
           </div>
         ) : (
@@ -208,6 +240,20 @@ export function LibraryPage({
           </div>
         )}
       </section>
+
+      {draggingFiles && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-black/70 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center gap-2 rounded-[10px] border border-border-strong bg-surface px-10 py-8">
+            <ImagePlus className="h-7 w-7 text-fg-primary" />
+            <div className="text-sm font-medium text-fg-primary">
+              松手即可导入图片到素材库
+            </div>
+            <div className="text-xs text-fg-muted">
+              支持 PNG / JPG / WebP，自动去重并生成缩略图
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -15,6 +15,7 @@ export interface ExportPreset {
 }
 
 export interface AppSettings {
+  authBaseUrl: string;
   baseUrl: string;
   model: string;
   timeoutSecs: number;
@@ -43,12 +44,23 @@ export interface Asset {
   importedAt: number;
 }
 
+export interface RetouchSkill {
+  id: string;
+  name: string;
+  category: string;
+  shortDesc: string;
+  keywords: string[];
+  defaultPrompt: string;
+  source: string;
+}
+
 export interface NodeParams {
   size: string;
   quality: string;
   outputFormat: string;
   pasteBack: boolean;
   featherPx: number;
+  skillId?: string | null;
 }
 
 export interface NodeOutput {
@@ -121,7 +133,6 @@ export interface JobErrorEvent {
 
 export interface ProbeResult {
   ok: boolean;
-  endpoint: string;
   latencyMs: number;
   modelAvailable: boolean | null;
   message: string;
@@ -216,6 +227,74 @@ export interface BatchEventPayload {
   batch: BatchSummary;
   unitId: string | null;
   reason: string | null;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  username: string;
+  role: string;
+  balance: number;
+  frozenBalance: number;
+  concurrency: number;
+  status: string;
+  createdAt: number;
+  authMode: "local" | "sub2api" | string;
+}
+
+export interface PublicSiteSettings {
+  registrationEnabled: boolean;
+  emailVerifyEnabled: boolean;
+  invitationCodeEnabled: boolean;
+  totpEnabled: boolean;
+  siteName: string | null;
+  apiBaseUrl: string | null;
+}
+
+export interface AuthCredentialsRequest {
+  serverUrl?: string | null;
+  email: string;
+  password: string;
+  invitationCode?: string | null;
+}
+
+export interface Auth2FaRequest {
+  serverUrl?: string | null;
+  tempToken: string;
+  totpCode: string;
+}
+
+export type SubServiceState =
+  | "ready"
+  | "not_configured"
+  | "disabled"
+  | "unavailable"
+  | "unauthenticated";
+
+export interface SubServiceStatus {
+  available: boolean;
+  readOnly: boolean;
+  state: SubServiceState;
+  message: string | null;
+}
+
+export interface SubServiceModelItem {
+  id: string;
+  platform: string | null;
+}
+
+export interface SubServiceModelsResponse {
+  status: SubServiceStatus;
+  models: SubServiceModelItem[];
+}
+
+export interface AuthLoginOutcome {
+  requires2fa: boolean;
+  tempToken: string | null;
+  userEmailMasked: string | null;
+  user: AuthUser | null;
+  keyProvisioned: boolean;
+  serviceStatus: SubServiceStatus;
 }
 
 export interface QueueJobItem {

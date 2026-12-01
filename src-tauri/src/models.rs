@@ -54,9 +54,14 @@ impl Default for ExportPreset {
     }
 }
 
+pub const DEFAULT_SUB2API_ORIGIN: &str = "http://45.205.18.218:8080";
+pub const PHOTNT_SERVICE_ID: &str = "photnt";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_auth_base_url")]
+    pub auth_base_url: String,
     pub base_url: String,
     pub model: String,
     pub timeout_secs: u64,
@@ -64,10 +69,20 @@ pub struct AppSettings {
     pub export_preset: ExportPreset,
 }
 
+fn default_auth_base_url() -> String {
+    std::env::var("PHOTNT_AUTH_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_SUB2API_ORIGIN.to_string())
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
+        let auth_origin = default_auth_base_url();
+        let gateway = format!("{}/v1", auth_origin.trim_end_matches('/'));
         Self {
-            base_url: "https://api.openai.com/v1".to_string(),
+            auth_base_url: auth_origin,
+            base_url: gateway,
             model: "gpt-image-1".to_string(),
             timeout_secs: 600,
             capabilities: ProviderCapabilities::default(),
@@ -109,6 +124,8 @@ pub struct NodeParams {
     pub output_format: String,
     pub paste_back: bool,
     pub feather_px: u32,
+    #[serde(default)]
+    pub skill_id: Option<String>,
 }
 
 impl Default for NodeParams {
@@ -119,6 +136,7 @@ impl Default for NodeParams {
             output_format: "png".to_string(),
             paste_back: true,
             feather_px: 12,
+            skill_id: None,
         }
     }
 }
@@ -289,6 +307,154 @@ pub struct BatchEventPayload {
     pub batch: BatchSummary,
     pub unit_id: Option<String>,
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthUser {
+    pub id: String,
+    pub email: String,
+    pub username: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub balance: f64,
+    #[serde(default)]
+    pub frozen_balance: f64,
+    #[serde(default)]
+    pub concurrency: i64,
+    #[serde(default)]
+    pub status: String,
+    pub created_at: i64,
+    pub auth_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicSiteSettings {
+    pub registration_enabled: bool,
+    pub email_verify_enabled: bool,
+    pub invitation_code_enabled: bool,
+    pub totp_enabled: bool,
+    pub site_name: Option<String>,
+    pub api_base_url: Option<String>,
+}
+
+impl Default for PublicSiteSettings {
+    fn default() -> Self {
+        Self {
+            registration_enabled: true,
+            email_verify_enabled: false,
+            invitation_code_enabled: false,
+            totp_enabled: false,
+            site_name: None,
+            api_base_url: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthCredentialsRequest {
+    pub server_url: Option<String>,
+    pub email: String,
+    pub password: String,
+    pub invitation_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Auth2FaRequest {
+    pub server_url: Option<String>,
+    pub temp_token: String,
+    pub totp_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubServiceStatus {
+    pub available: bool,
+    pub read_only: bool,
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl SubServiceStatus {
+    pub fn ready() -> Self {
+        Self {
+            available: true,
+            read_only: false,
+            state: "ready".to_string(),
+            message: None,
+        }
+    }
+
+    pub fn unauthenticated() -> Self {
+        Self {
+            available: false,
+            read_only: false,
+            state: "unauthenticated".to_string(),
+            message: Some("请先登录账号".to_string()),
+        }
+    }
+
+    pub fn not_configured() -> Self {
+        Self {
+            available: false,
+            read_only: false,
+            state: "not_configured".to_string(),
+            message: Some("服务未配置，请联系管理员".to_string()),
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self {
+            available: false,
+            read_only: true,
+            state: "disabled".to_string(),
+            message: Some("服务暂停，当前为只读模式".to_string()),
+        }
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            read_only: false,
+            state: "unavailable".to_string(),
+            message: Some(message.into()),
+        }
+    }
+}
+
+impl Default for SubServiceStatus {
+    fn default() -> Self {
+        Self::ready()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubServiceModelItem {
+    pub id: String,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubServiceModelsResponse {
+    pub status: SubServiceStatus,
+    pub models: Vec<SubServiceModelItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthLoginOutcome {
+    pub requires_2fa: bool,
+    pub temp_token: Option<String>,
+    pub user_email_masked: Option<String>,
+    pub user: Option<AuthUser>,
+    pub key_provisioned: bool,
+    pub service_status: SubServiceStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

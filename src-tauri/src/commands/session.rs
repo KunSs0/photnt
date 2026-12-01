@@ -5,17 +5,27 @@ use std::sync::Arc;
 use image::ImageFormat;
 use tauri::{AppHandle, Emitter};
 
+use crate::commands::auth::recover_service_key_after_401;
 use crate::commands::secrets::{read_secret_internal, DEFAULT_API_KEY_ACCOUNT};
 use crate::image_core::{
     align_mask_png, compose_patch, mask_alpha_to_edit_gray, prepare_proxy_png, ComposeOpts,
 };
 use crate::models::{
-    JobDoneEvent, JobErrorEvent, JobProgressEvent, NodeSubmitRequest, Session, TaskNode,
+    AppSettings, JobDoneEvent, JobErrorEvent, JobProgressEvent, NodeSubmitRequest, Session,
+    TaskNode,
 };
-use crate::upstream::openai_images::OpenAiImagesClient;
+use crate::upstream::openai_images::{build_effective_prompt, OpenAiImagesClient};
+use crate::upstream::retouch_skills::{
+    find_retouch_skill, list_builtin_retouch_skills, RetouchSkill,
+};
 use crate::AppState;
 
 const UPLOAD_PROXY_MAX_SIDE: u32 = 1536;
+
+#[tauri::command]
+pub fn retouch_skills_list() -> Vec<RetouchSkill> {
+    list_builtin_retouch_skills()
+}
 
 #[tauri::command]
 pub fn session_list(state: tauri::State<'_, AppState>) -> Result<Vec<Session>, String> {
@@ -73,89 +83,39 @@ pub fn node_stop(state: tauri::State<'_, AppState>, node_id: String) -> Result<(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn node_retry(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    node_id: String,
-) -> Result<TaskNode, String> {
-    let old = state
+fn resolve_parent_output_path(
+    state: &AppState,
+    parent_node_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(pid) = parent_node_id else {
+        return Ok(None);
+    };
+    let parent = state
         .storage
-        .get_node(&node_id)
+        .get_node(pid)
         .map_err(|e| e.to_string())?
-        .ok_or_else(|| "要重试的任务节点不存在".to_string())?;
-
-    if old.status != "failed" && old.status != "canceled" {
-        return Err("仅支持对失败或已停止的节点发起重试".to_string());
-    }
-
-    let mask_png = match old.mask_path {
-        Some(ref p) => fs::read(p).ok(),
-        None => None,
-    };
-
-    let req = NodeSubmitRequest {
-        session_id: old.session_id,
-        parent_node_id: old.parent_node_id,
-        input_asset_ids: old.input_assets.into_iter().map(|a| a.id).collect(),
-        prompt: old.prompt,
-        mask_png,
-        params: old.params,
-    };
-
-    node_submit(app, state, req)
+        .ok_or_else(|| "二次创作来源节点不存在".to_string())?;
+    let out = parent
+        .output
+        .ok_or_else(|| "只能基于已完成且有产出的节点发起二次创作".to_string())?;
+    Ok(Some(out.path))
 }
 
-#[tauri::command]
-pub fn node_submit(
+fn spawn_node_execution(
     app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    req: NodeSubmitRequest,
-) -> Result<TaskNode, String> {
-    let prompt = req.prompt.trim().to_string();
-    if prompt.is_empty() {
-        return Err("提示词不能为空".to_string());
-    }
-
-    let settings = state.storage.get_settings().map_err(|e| e.to_string())?;
-
-    // 校验基于已完成节点二次创作时，父节点必须存在且已完成
-    let parent_output_path = if let Some(ref pid) = req.parent_node_id {
-        let parent = state
-            .storage
-            .get_node(pid)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "二次创作来源节点不存在".to_string())?;
-        let out = parent
-            .output
-            .ok_or_else(|| "只能基于已完成且有产出的节点发起二次创作".to_string())?;
-        Some(out.path)
-    } else {
-        None
-    };
-
-    let node = state
-        .storage
-        .create_session_node(
-            &req.session_id,
-            req.parent_node_id.as_deref(),
-            &req.input_asset_ids,
-            &prompt,
-            req.mask_png.as_deref(),
-            &req.params,
-            "openai-compatible",
-            &settings.model,
-        )
-        .map_err(|e| e.to_string())?;
-
+    state: &AppState,
+    node: TaskNode,
+    parent_output_path: Option<String>,
+    mask_bytes: Option<Vec<u8>>,
+    settings: AppSettings,
+) {
     let storage = Arc::clone(&state.storage);
     let runtime = Arc::clone(&state.runtime);
-    let node_clone = node.clone();
-    let mask_bytes = req.mask_png.clone();
+    let node_id_for_reg = node.id.clone();
 
     let task = tauri::async_runtime::spawn(async move {
-        let session_id = node_clone.session_id.clone();
-        let node_id = node_clone.id.clone();
+        let session_id = node.session_id.clone();
+        let node_id = node.id.clone();
 
         let _ = app.emit(
             "job://progress",
@@ -174,31 +134,34 @@ pub fn node_submit(
 
         let api_key = match read_secret_internal(DEFAULT_API_KEY_ACCOUNT) {
             Ok(Some(k)) => k,
-            Ok(None) => {
-                let msg = "尚未配置 API Key，请先在「设置 → Provider」中填入密钥".to_string();
-                let _ = storage.mark_node_failed(&node_id, "MISSING_API_KEY", &msg);
+            Ok(None) => match recover_service_key_after_401(&storage, &runtime).await {
+                Ok(k) => k,
+                Err(msg) => {
+                    let _ = storage.mark_node_failed(&node_id, "SERVICE_UNAVAILABLE", &msg);
+                    let _ = app.emit(
+                        "job://error",
+                        JobErrorEvent {
+                            session_id,
+                            node_id: node_id.clone(),
+                            code: "SERVICE_UNAVAILABLE".to_string(),
+                            message: msg,
+                            retryable: false,
+                        },
+                    );
+                    runtime.unregister(&node_id);
+                    return;
+                }
+            },
+            Err(_) => {
+                let msg = "读取本地授权状态失败，请重新登录".to_string();
+                let _ = storage.mark_node_failed(&node_id, "AUTH_STORAGE_ERROR", &msg);
                 let _ = app.emit(
                     "job://error",
                     JobErrorEvent {
                         session_id,
                         node_id: node_id.clone(),
-                        code: "MISSING_API_KEY".to_string(),
+                        code: "AUTH_STORAGE_ERROR".to_string(),
                         message: msg,
-                        retryable: false,
-                    },
-                );
-                runtime.unregister(&node_id);
-                return;
-            }
-            Err(e) => {
-                let _ = storage.mark_node_failed(&node_id, "KEYRING_ERROR", &e);
-                let _ = app.emit(
-                    "job://error",
-                    JobErrorEvent {
-                        session_id,
-                        node_id: node_id.clone(),
-                        code: "KEYRING_ERROR".to_string(),
-                        message: e,
                         retryable: false,
                     },
                 );
@@ -223,14 +186,19 @@ pub fn node_submit(
                 raw_images.push(("parent_output.png".to_string(), bytes));
             }
         }
-        for asset in &node_clone.input_assets {
+        for asset in &node.input_assets {
             if let Ok(bytes) = fs::read(&asset.path) {
                 raw_images.push((asset.name.clone(), bytes));
             }
         }
 
-        // 保留原始全分辨率主图用于 paste-back；上传前生成 ≤1536px 代理图并严格对齐蒙版尺寸
         let orig_full_bytes = raw_images.first().map(|(_, b)| b.clone());
+        let orig_full_dims = orig_full_bytes.as_deref().and_then(|bytes| {
+            image::ImageReader::new(Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+        });
         let mut upload_images: Vec<(String, Vec<u8>)> = Vec::with_capacity(raw_images.len());
         let mut first_proxy_dims: Option<(u32, u32)> = None;
         for (idx, (name, bytes)) in raw_images.into_iter().enumerate() {
@@ -246,6 +214,9 @@ pub fn node_submit(
                 }
             }
         }
+
+        let primary_ref_dims = orig_full_dims.or(first_proxy_dims);
+        let effective_prompt = build_effective_prompt(&node.prompt, &node.params, primary_ref_dims);
 
         let upload_mask = match (&mask_bytes, first_proxy_dims) {
             (Some(raw_mask), Some((pw, ph))) => align_mask_png(raw_mask, pw, ph)
@@ -290,19 +261,74 @@ pub fn node_submit(
             },
         );
 
-        let api_res = if upload_images.is_empty() {
+        let first_res = if upload_images.is_empty() {
             client
-                .generate_single(&node_clone.prompt, &node_clone.params)
+                .generate_single(&effective_prompt, &node.params)
                 .await
         } else {
             client
                 .edit_single(
-                    upload_images,
-                    upload_mask,
-                    &node_clone.prompt,
-                    &node_clone.params,
+                    &upload_images,
+                    upload_mask.as_deref(),
+                    &effective_prompt,
+                    &node.params,
+                    primary_ref_dims,
                 )
                 .await
+        };
+
+        // 用户 Key 被删除/失效（HTTP 401）时，重新调用子服务开通接口重建 Key 并重试一次
+        let api_res = match first_res {
+            Err(ref err) if err.is_auth_error() => {
+                match recover_service_key_after_401(&storage, &runtime).await {
+                    Ok(new_key) => {
+                        let refreshed_settings =
+                            storage.get_settings().unwrap_or_else(|_| settings.clone());
+                        match OpenAiImagesClient::new(
+                            &refreshed_settings.base_url,
+                            new_key,
+                            node.model.clone(),
+                            refreshed_settings.timeout_secs,
+                        ) {
+                            Ok(retry_client) => {
+                                if upload_images.is_empty() {
+                                    retry_client
+                                        .generate_single(&effective_prompt, &node.params)
+                                        .await
+                                } else {
+                                    retry_client
+                                        .edit_single(
+                                            &upload_images,
+                                            upload_mask.as_deref(),
+                                            &effective_prompt,
+                                            &node.params,
+                                            primary_ref_dims,
+                                        )
+                                        .await
+                                }
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(recover_msg) => {
+                        let _ =
+                            storage.mark_node_failed(&node_id, "SERVICE_UNAVAILABLE", &recover_msg);
+                        let _ = app.emit(
+                            "job://error",
+                            JobErrorEvent {
+                                session_id,
+                                node_id: node_id.clone(),
+                                code: "SERVICE_UNAVAILABLE".to_string(),
+                                message: recover_msg,
+                                retryable: false,
+                            },
+                        );
+                        runtime.unregister(&node_id);
+                        return;
+                    }
+                }
+            }
+            other => other,
         };
 
         let payload = match api_res {
@@ -342,7 +368,7 @@ pub fn node_submit(
             out_w = gen_img.width();
             out_h = gen_img.height();
 
-            if node_clone.params.paste_back {
+            if node.params.paste_back {
                 if let (Some(orig_raw), Some(mask_raw)) = (orig_full_bytes, mask_bytes) {
                     if let (Ok(orig_img), Ok(mask_img)) = (
                         image::load_from_memory(&orig_raw),
@@ -354,7 +380,7 @@ pub fn node_submit(
                             &gen_img.to_rgba8(),
                             &edit_mask_gray,
                             &ComposeOpts {
-                                feather_px: node_clone.params.feather_px,
+                                feather_px: node.params.feather_px,
                                 ..ComposeOpts::default()
                             },
                         ) {
@@ -407,7 +433,97 @@ pub fn node_submit(
         runtime.unregister(&node_id);
     });
 
-    state.runtime.register_handle(node.id.clone(), task);
+    state.runtime.register_handle(node_id_for_reg, task);
+}
+
+#[tauri::command]
+pub fn node_retry(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    node_id: String,
+) -> Result<TaskNode, String> {
+    let svc_status = state.runtime.get_service_status();
+    if !svc_status.available {
+        return Err(svc_status
+            .message
+            .unwrap_or_else(|| "服务暂不可用，请联系管理员".to_string()));
+    }
+
+    let settings = state.storage.get_settings().map_err(|e| e.to_string())?;
+    let reopened = state
+        .storage
+        .reopen_node_for_retry(&node_id, &settings.model)
+        .map_err(|e| e.to_string())?;
+
+    let parent_output_path =
+        resolve_parent_output_path(&state, reopened.parent_node_id.as_deref())?;
+    let mask_bytes = match reopened.mask_path {
+        Some(ref p) => fs::read(p).ok(),
+        None => None,
+    };
+
+    spawn_node_execution(
+        app,
+        &state,
+        reopened.clone(),
+        parent_output_path,
+        mask_bytes,
+        settings,
+    );
+
+    Ok(reopened)
+}
+
+#[tauri::command]
+pub fn node_submit(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    req: NodeSubmitRequest,
+) -> Result<TaskNode, String> {
+    let svc_status = state.runtime.get_service_status();
+    if !svc_status.available {
+        return Err(svc_status
+            .message
+            .unwrap_or_else(|| "服务暂不可用，请联系管理员".to_string()));
+    }
+
+    let mut prompt = req.prompt.trim().to_string();
+    if prompt.is_empty() {
+        if let Some(ref sid) = req.params.skill_id {
+            if let Some(skill) = find_retouch_skill(sid) {
+                prompt = skill.default_prompt;
+            }
+        }
+    }
+    if prompt.is_empty() {
+        return Err("提示词不能为空（或请先选择一个修图 Skill）".to_string());
+    }
+
+    let settings = state.storage.get_settings().map_err(|e| e.to_string())?;
+    let parent_output_path = resolve_parent_output_path(&state, req.parent_node_id.as_deref())?;
+
+    let node = state
+        .storage
+        .create_session_node(
+            &req.session_id,
+            req.parent_node_id.as_deref(),
+            &req.input_asset_ids,
+            &prompt,
+            req.mask_png.as_deref(),
+            &req.params,
+            "openai-compatible",
+            &settings.model,
+        )
+        .map_err(|e| e.to_string())?;
+
+    spawn_node_execution(
+        app,
+        &state,
+        node.clone(),
+        parent_output_path,
+        req.mask_png,
+        settings,
+    );
 
     Ok(node)
 }

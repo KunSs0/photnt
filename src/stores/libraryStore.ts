@@ -7,6 +7,7 @@ interface LibraryState {
   selectedIds: string[];
   filter: string;
   loading: boolean;
+  importing: boolean;
   load: () => Promise<void>;
   setFilter: (filter: string) => void;
   toggleSelect: (id: string) => void;
@@ -14,6 +15,8 @@ interface LibraryState {
   clearSelection: () => void;
   importFiles: () => Promise<number>;
   importFolder: () => Promise<number>;
+  importDroppedPaths: (paths: string[]) => Promise<number>;
+  saveNodeOutput: (nodeId: string, customName?: string) => Promise<Asset | null>;
 }
 
 export const useLibraryStore = create<LibraryState>((set, get) => ({
@@ -21,6 +24,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   selectedIds: [],
   filter: "",
   loading: false,
+  importing: false,
 
   async load() {
     if (!isTauriRuntime()) return;
@@ -60,17 +64,51 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     if (!isTauriRuntime()) return 0;
     const paths = await tauriService.pickImageFiles();
     if (paths.length === 0) return 0;
-    const imported = await tauriService.importAssets(paths);
-    await get().load();
-    return imported.length;
+    set({ importing: true });
+    try {
+      const imported = await tauriService.importAssets(paths);
+      await get().load();
+      return imported.length;
+    } finally {
+      set({ importing: false });
+    }
   },
 
   async importFolder() {
     if (!isTauriRuntime()) return 0;
     const dir = await tauriService.pickDirectory();
     if (!dir) return 0;
-    const imported = await tauriService.importFolder(dir);
+    set({ importing: true });
+    try {
+      const imported = await tauriService.importFolder(dir);
+      await get().load();
+      return imported.length;
+    } finally {
+      set({ importing: false });
+    }
+  },
+
+  async importDroppedPaths(paths) {
+    if (!isTauriRuntime() || paths.length === 0) return 0;
+    const valid = paths.filter((p) => /\.(png|jpe?g|webp)$/i.test(p.trim()));
+    if (valid.length === 0) return 0;
+    set({ importing: true });
+    try {
+      const imported = await tauriService.importAssets(valid);
+      await get().load();
+      return imported.length;
+    } finally {
+      set({ importing: false });
+    }
+  },
+
+  async saveNodeOutput(nodeId, customName) {
+    if (!isTauriRuntime()) return null;
+    const asset = await tauriService.saveNodeOutputToLibrary(
+      nodeId,
+      customName ?? null,
+    );
     await get().load();
-    return imported.length;
+    return asset;
   },
 }));

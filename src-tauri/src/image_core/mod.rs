@@ -40,9 +40,33 @@ pub struct ComposeResult {
 }
 
 pub fn save_thumbnail(img: &DynamicImage, dest: &Path, max_side: u32) -> Result<(), ComposeError> {
-    let thumb = img.thumbnail(max_side, max_side);
-    thumb.to_rgb8().save(dest)?;
+    let (w, h) = (img.width(), img.height());
+    let longest = w.max(h);
+    // 超大图先快速粗降采样到 1024 再 Triangle 缩到 256，兼顾清晰度与极速性能
+    let stage = if longest > max_side * 4 {
+        img.resize(max_side * 4, max_side * 4, FilterType::Nearest)
+    } else {
+        img.clone()
+    };
+    let thumb = stage.resize(max_side, max_side, FilterType::Triangle);
+    let mut file = std::fs::File::create(dest)?;
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 82);
+    enc.encode_image(&thumb.to_rgb8())?;
     Ok(())
+}
+
+/// 从磁盘直接解码并生成缩略图，避免额外占用原始文件字节缓冲
+pub fn decode_and_save_thumbnail(
+    src_path: &Path,
+    thumb_dest: &Path,
+    max_side: u32,
+) -> Result<(u32, u32), ComposeError> {
+    let img = image::ImageReader::open(src_path)?
+        .with_guessed_format()?
+        .decode()?;
+    let dims = (img.width(), img.height());
+    save_thumbnail(&img, thumb_dest, max_side)?;
+    Ok(dims)
 }
 
 /// 将 OpenAI 规范的 RGBA 蒙版（alpha=0 表示待重绘区，alpha=255 表示保留区）

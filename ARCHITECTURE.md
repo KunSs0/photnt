@@ -4,7 +4,7 @@
 
 | 项 | 值 |
 |---|---|
-| 文档版本 | v0.2.5（草案） |
+| 文档版本 | v0.2.6（草案） |
 | 日期 | 2026-12-01 |
 | 应用标识 | `dev.photnt.desktop` |
 | 命名约定 | 仓库/标识用 `photnt`；用户可见的显示名用 `Photnt`；macOS 产物为 `Photnt.app` |
@@ -12,7 +12,7 @@
 | 产物形态 | Windows `.msi` / `.exe`、macOS `.dmg`（universal） |
 | 技术栈 | React 19 + TypeScript + Vite + Tailwind + shadcn/ui + Zustand ／ Tauri 2 ／ Rust ／ SQLite |
 | 构建 | GitHub Actions：`macos-14` + `windows-latest`（测试环节复用 ubuntu 省额度） |
-| 变更记录 | v0.2：定位由"修图工作台"改为"AI 图像生产"；构建目标收敛为 Windows + macOS。v0.2.1：产品标识统一为 `photnt`（非 PhotoTnt / phototnt）。v0.2.2：显示名 `Photnt`，标识与包名后缀保持 `photnt`。v0.2.3：定稿视觉主题与配色方案（灰黑商务简洁风 · 暗房中性灰 Design Tokens）。v0.2.4：确定 UI 组件库选型（shadcn/ui + Base UI 底层 + Lucide 图标及工作台轻量配件）。v0.2.5：定稿会话级核心交互模型（Session → 底部追加任务节点流、多参考图单产出、会话内单活串行锁、基于已完成节点二次创作） |
+| 变更记录 | v0.2：定位由"修图工作台"改为"AI 图像生产"；构建目标收敛为 Windows + macOS。v0.2.1：产品标识统一为 `photnt`（非 PhotoTnt / phototnt）。v0.2.2：显示名 `Photnt`，标识与包名后缀保持 `photnt`。v0.2.3：定稿视觉主题与配色方案（灰黑商务简洁风 · 暗房中性灰 Design Tokens）。v0.2.4：确定 UI 组件库选型（shadcn/ui + Base UI 底层 + Lucide 图标及工作台轻量配件）。v0.2.5：定稿会话级核心交互模型（Session → 底部追加任务节点流、多参考图单产出、会话内单活串行锁、基于已完成节点二次创作）。v0.2.6：新增账号密码注册登录体系（客户端 4 位数字验证码 + Rust 远端认证接口预留与本地 SQLite 兜底） |
 
 ---
 
@@ -43,7 +43,7 @@
 - 不做 Photoshop 插件（与独立桌面端二选一，避免双份维护）。
 - 不做 App Store 上架（沙盒会牵出文件与网络授权，首版走 Developer ID 直发）。
 - 不做 Linux 发行版（代码可编译，但不出包、不做兼容性承诺）。
-- 不做账号体系、云端同步与多用户协作（无服务端）。
+- 不做云端素材同步与多用户实时协作（素材与生成结果仍纯本地存储）。
 
 ---
 
@@ -366,6 +366,15 @@ idle ──拖图/输提示词(可选涂蒙版/引用#N二创)──► ready �
 - **边框优先于阴影**：常规分区与卡片只用 `1px` 细腻描边，仅弹窗/下拉浮层叠克制投影（`0 12px 32px rgba(0,0,0,0.45)`）。
 - **圆角与排版**：工作台控件统一克制小圆角（按钮/输入框 `6px`、面板卡片 `8px`、弹窗 `10px`）；成本、耗时、尺寸与批次进度统一启用 `tabular-nums` 等宽数字对齐。
 
+### 6.7 账号登录与客户端数字验证码（定稿：Sub2API 接入）
+
+- **账号模型**：仅包含邮箱/账号与密码，前端搭配**客户端 4 位数字验证码**（Canvas 暗房风格绘制，点图刷新，不依赖服务端邮箱验证码或外部人机组件）。
+- **Sub2API 完整接入**（`src-tauri/src/upstream/auth.rs` + `commands/auth.rs`）：
+  - **前缀严格分离**：面板/账号接口走 `{origin}/api/v1/*`，模型网关走 `{api_base_url || origin}/v1/*`。
+  - **启动时序**：读系统钥匙串 → `GET /api/v1/auth/me` → 401 时走全局异步锁**单飞刷新**（`POST /api/v1/auth/refresh` + 原子轮换保存新 `access_token` / `refresh_token`）→ 失败清凭据回登录页。
+  - **注册 / 登录 / 2FA**：登录页探测 `GET /api/v1/settings/public` 自动控制注册与邀请码入口；支持 `POST /api/v1/auth/register`、`POST /api/v1/auth/login` 及 TOTP 二次验证 `POST /api/v1/auth/login/2fa`；按 `reason` 与 `429 Retry-After` 精确映射中文提示。
+  - **自动签发桌面 Key**：Sub2API 登录/注册成功后，如本机钥匙串尚无 `provider_api_key`，自动调用 `GET /api/v1/groups/available` + `POST /api/v1/keys` 签发 `sk-...` 并立即写入系统钥匙串，同时自动对齐网关 `/v1` 地址；未配置服务地址时自动回落本地 SQLite 账号模式（加盐多轮 SHA-256）。
+
 ---
 
 ## 7. Tauri 桥接层
@@ -374,6 +383,10 @@ idle ──拖图/输提示词(可选涂蒙版/引用#N二创)──► ready �
 
 | 命令 | 入参 | 出参 | 说明 |
 |---|---|---|---|
+| `auth_current_user` | — | `AuthUser \| null` | 启动时恢复当前已登录账号信息（不含 Token/密码） |
+| `auth_register` | `{username, password}` | `AuthUser` | 注册账号并自动登录（远端接口优先，未配置时走本地 SQLite） |
+| `auth_login` | `{username, password}` | `AuthUser` | 账号密码登录（Token 写 keyring，仅返回脱敏用户信息） |
+| `auth_logout` | — | `()` | 清除当前登录态与 keyring 中的认证 Token |
 | `settings_get` | — | `Settings` | 读 baseUrl/model/导出预设 |
 | `settings_save` | `Settings` | `()` | 校验 URL（仅 http/https，禁 `file:`） |
 | `secret_set` | `{account, secret}` | `()` | 写 keyring（`service = dev.photnt.desktop`） |

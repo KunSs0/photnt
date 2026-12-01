@@ -16,6 +16,7 @@ export const DEFAULT_NODE_PARAMS: NodeParams = {
   outputFormat: "png",
   pasteBack: true,
   featherPx: 12,
+  skillId: null,
 };
 
 export interface ComposerDraft {
@@ -37,6 +38,8 @@ interface SessionState {
   progressByNodeId: Record<string, ProgressState>;
   highlightedNodeId: string | null;
   loading: boolean;
+  importingAssets: boolean;
+  importingCount: number;
   composer: ComposerDraft;
 
   // Derived helper: current session has an active (queued/running) node -> locks composer
@@ -71,6 +74,18 @@ interface SessionState {
   handleError: (ev: JobErrorEvent) => void;
 }
 
+const MAX_SESSION_TITLE_CHARS = 32;
+
+export function deriveSessionTitle(prompt: string): string {
+  const normalized = prompt.trim().replace(/\s+/g, " ");
+  if (!normalized) return "未命名会话";
+  const chars = Array.from(normalized);
+  if (chars.length > MAX_SESSION_TITLE_CHARS) {
+    return `${chars.slice(0, MAX_SESSION_TITLE_CHARS).join("")}…`;
+  }
+  return normalized;
+}
+
 const initialComposer = (): ComposerDraft => ({
   remixFromNode: null,
   inputAssets: [],
@@ -85,6 +100,8 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   progressByNodeId: {},
   highlightedNodeId: null,
   loading: false,
+  importingAssets: false,
+  importingCount: 0,
   composer: initialComposer(),
 
   getActiveRunningNode() {
@@ -261,8 +278,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!isTauriRuntime()) return;
     const paths = await tauriService.pickImageFiles();
     if (paths.length === 0) return;
-    const imported = await tauriService.importAssets(paths);
-    get().addInputAssets(imported);
+    set({ importingAssets: true, importingCount: paths.length });
+    try {
+      const imported = await tauriService.importAssets(paths);
+      get().addInputAssets(imported);
+    } finally {
+      set({ importingAssets: false, importingCount: 0 });
+    }
   },
 
   async attachDroppedPaths(paths) {
@@ -271,8 +293,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       /\.(png|jpe?g|webp)$/i.test(p.trim()),
     );
     if (validPaths.length === 0) return;
-    const imported = await tauriService.importAssets(validPaths);
-    get().addInputAssets(imported);
+    set({ importingAssets: true, importingCount: validPaths.length });
+    try {
+      const imported = await tauriService.importAssets(validPaths);
+      get().addInputAssets(imported);
+    } finally {
+      set({ importingAssets: false, importingCount: 0 });
+    }
   },
 
   async submitCurrentDraft(maskPng = null) {
@@ -282,11 +309,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       throw new Error("当前会话有正在执行的任务，请等待完成或手动停止");
     }
     const prompt = state.composer.prompt.trim();
-    if (!prompt) {
-      throw new Error("请输入提示词");
+    const hasSkill = Boolean(state.composer.params.skillId);
+    if (!prompt && !hasSkill) {
+      throw new Error("请输入提示词或选择一个修图 Skill");
     }
 
     if (!isTauriRuntime()) {
+      const effectiveDisplayPrompt = prompt || "按所选修图 Skill 精修";
       const seq = state.nodes.length + 1;
       const remix = state.composer.remixFromNode;
       const node: TaskNode = {
@@ -296,7 +325,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         parentNodeId: remix?.id ?? null,
         parentSeq: remix?.seq ?? null,
         inputAssets: state.composer.inputAssets,
-        prompt,
+        prompt: effectiveDisplayPrompt,
         hasMask: Boolean(maskPng && maskPng.length > 0),
         maskPath: null,
         params: { ...state.composer.params },
@@ -309,8 +338,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         finishedAt: null,
         output: null,
       };
+      const nextTitle = deriveSessionTitle(effectiveDisplayPrompt);
       set((s) => ({
         nodes: [...s.nodes, node],
+        sessions: s.sessions.map((sess) =>
+          sess.id === node.sessionId
+            ? {
+                ...sess,
+                title: nextTitle,
+                nodeCount: sess.nodeCount + 1,
+                updatedAt: node.createdAt,
+              }
+            : sess,
+        ),
         composer: {
           ...initialComposer(),
           params: s.composer.params,
@@ -332,12 +372,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       params: state.composer.params,
     });
 
+    const nextTitle = deriveSessionTitle(created.prompt);
     set((s) => ({
       nodes: [...s.nodes, created],
       sessions: s.sessions.map((sess) =>
         sess.id === created.sessionId
           ? {
               ...sess,
+              title: nextTitle,
               nodeCount: sess.nodeCount + 1,
               updatedAt: created.createdAt,
             }
@@ -365,46 +407,49 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     if (!target) return null;
 
     if (!isTauriRuntime()) {
-      const seq = state.nodes.length + 1;
-      const cloned: TaskNode = {
+      const reopened: TaskNode = {
         ...target,
-        id: `preview-retry-${Date.now()}`,
-        seq,
         status: "running",
         errorCode: null,
         errorMessage: null,
-        createdAt: Date.now(),
         finishedAt: null,
         output: null,
       };
+      const nextTitle = deriveSessionTitle(reopened.prompt);
       set((s) => ({
-        nodes: [...s.nodes, cloned],
+        nodes: s.nodes.map((n) => (n.id === reopened.id ? reopened : n)),
+        sessions: s.sessions.map((sess) =>
+          sess.id === reopened.sessionId
+            ? { ...sess, title: nextTitle, updatedAt: Date.now() }
+            : sess,
+        ),
         progressByNodeId: {
           ...s.progressByNodeId,
-          [cloned.id]: { stage: "generating", percent: 40 },
+          [reopened.id]: { stage: "generating", percent: 40 },
         },
       }));
-      return cloned;
+      return reopened;
     }
 
-    const created = await tauriService.retryNode(nodeId);
+    const reopened = await tauriService.retryNode(nodeId);
+    const nextTitle = deriveSessionTitle(reopened.prompt);
     set((s) => ({
-      nodes: [...s.nodes, created],
+      nodes: s.nodes.map((n) => (n.id === reopened.id ? reopened : n)),
       sessions: s.sessions.map((sess) =>
-        sess.id === created.sessionId
+        sess.id === reopened.sessionId
           ? {
               ...sess,
-              nodeCount: sess.nodeCount + 1,
-              updatedAt: created.createdAt,
+              title: nextTitle,
+              updatedAt: Date.now(),
             }
           : sess,
       ),
       progressByNodeId: {
         ...s.progressByNodeId,
-        [created.id]: { stage: "queued", percent: 10 },
+        [reopened.id]: { stage: "queued", percent: 10 },
       },
     }));
-    return created;
+    return reopened;
   },
 
   async stopActiveNode() {

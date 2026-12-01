@@ -3,15 +3,22 @@ import { ImagePlus, Sparkles, X } from "lucide-react";
 import { toast } from "sonner";
 import { ExportDialog } from "@/components/export/ExportDialog";
 import { MaskModal } from "@/components/mask/MaskModal";
+import {
+  CompareModal,
+  type CompareTarget,
+} from "@/components/preview/CompareModal";
 import { ComposerBar } from "@/components/session/ComposerBar";
 import { TaskNodeCard } from "@/components/session/TaskNodeCard";
 import { isTauriRuntime, tauriService, toAssetUrl } from "@/services/tauri";
+import { sanitizeFilenameSegment } from "@/services/spec/exportSpecs";
+import { useLibraryStore } from "@/stores/libraryStore";
 import { useMaskStore } from "@/stores/maskStore";
 import { useSessionStore } from "@/stores/sessionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { TaskNode } from "@/types/domain";
 
 interface SessionsPageProps {
-  onPromoteNodeToBatch: (node: TaskNode) => void;
+  onPromoteNodeToBatch?: (node: TaskNode) => void;
 }
 
 export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
@@ -27,9 +34,14 @@ export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
   const attachDroppedPaths = useSessionStore((s) => s.attachDroppedPaths);
   const openMaskEditor = useMaskStore((s) => s.openMaskEditor);
   const clearConfirmedMask = useMaskStore((s) => s.clearConfirmedMask);
+  const saveNodeOutputToLibrary = useLibraryStore((s) => s.saveNodeOutput);
+  const serviceStatus = useSettingsStore((s) => s.serviceStatus);
 
   const [exportNode, setExportNode] = useState<TaskNode | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [compareTarget, setCompareTarget] = useState<CompareTarget | null>(
+    null,
+  );
   const [preview, setPreview] = useState<{ src: string; label: string } | null>(
     null,
   );
@@ -48,7 +60,9 @@ export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
       .onFileDrop(
         (hover) => setDraggingFiles(hover),
         (paths) => {
-          void attachDroppedPaths(paths);
+          void attachDroppedPaths(paths).catch((err) => {
+            toast.error(err instanceof Error ? err.message : String(err));
+          });
         },
       )
       .then((fn) => {
@@ -85,11 +99,31 @@ export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
   };
 
   const handleRetry = async (target: TaskNode) => {
+    if (!serviceStatus.available) {
+      toast.error(serviceStatus.message ?? "服务暂不可用，请联系管理员");
+      return;
+    }
     try {
       await retryNode(target.id);
       toast.info(`已重新发起节点 #${target.seq} 的任务`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveToLibrary = async (target: TaskNode) => {
+    try {
+      const sessSlug = sanitizeFilenameSegment(
+        activeSession?.title ?? "photnt",
+      ).slice(0, 20);
+      const customName = `${sessSlug}_#${target.seq}.png`;
+      const asset = await saveNodeOutputToLibrary(target.id, customName);
+      if (asset) {
+        toast.success(`已加入素材库（${asset.name}），输入 @ 即可引用`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+      throw err;
     }
   };
 
@@ -164,11 +198,13 @@ export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
                     toast.info(`已载入节点 #${target.seq} 作为二次创作基准图`);
                   }}
                   onRemixWithMask={handleRemixWithMask}
+                  onSaveToLibrary={handleSaveToLibrary}
                   onPromoteToBatch={onPromoteNodeToBatch}
                   onRetry={(target) => void handleRetry(target)}
                   onStop={() => void stopActiveNode()}
                   onExport={(target) => setExportNode(target)}
                   onPreview={(src, label) => setPreview({ src, label })}
+                  onCompare={(target) => setCompareTarget(target)}
                 />
               );
             })
@@ -220,6 +256,10 @@ export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
         </div>
       )}
 
+      <CompareModal
+        target={compareTarget}
+        onClose={() => setCompareTarget(null)}
+      />
       <MaskModal />
       <ExportDialog
         node={exportNode}

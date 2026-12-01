@@ -1,6 +1,8 @@
+pub mod auth_repo;
 pub mod batch_repo;
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,6 +34,21 @@ pub enum StorageError {
     Validation(String),
 }
 
+const MAX_SESSION_TITLE_CHARS: usize = 32;
+
+fn derive_session_title(prompt: &str) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let char_count = normalized.chars().count();
+    if char_count == 0 {
+        "未命名会话".to_string()
+    } else if char_count > MAX_SESSION_TITLE_CHARS {
+        let prefix: String = normalized.chars().take(MAX_SESSION_TITLE_CHARS).collect();
+        format!("{prefix}…")
+    } else {
+        normalized
+    }
+}
+
 pub struct Storage {
     conn: Mutex<Connection>,
     data_dir: PathBuf,
@@ -51,6 +68,7 @@ impl Storage {
             data_dir,
         };
         storage.run_migrations_and_recovery()?;
+        storage.ensure_user_table()?;
         Ok(storage)
     }
 
@@ -67,6 +85,7 @@ impl Storage {
             data_dir,
         };
         storage.run_migrations_and_recovery()?;
+        storage.ensure_user_table()?;
         Ok(storage)
     }
 
@@ -194,39 +213,58 @@ impl Storage {
     }
 
     pub fn import_asset(&self, source_path: &Path) -> Result<Asset, StorageError> {
-        let bytes = fs::read(source_path)?;
+        self.import_asset_with_name(source_path, None)
+    }
+
+    pub fn import_asset_with_name(
+        &self,
+        source_path: &Path,
+        override_name: Option<&str>,
+    ) -> Result<Asset, StorageError> {
+        // 1. 流式分块算 SHA-256（仅占 64 KB 内存，不整文件读入内存）
+        let mut reader = BufReader::with_capacity(64 * 1024, File::open(source_path)?);
         let mut hasher = Sha256::new();
-        hasher.update(&bytes);
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        drop(reader);
         let sha256 = format!("{:x}", hasher.finalize());
 
-        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        if let Some(existing) = conn
-            .query_row(
-                "SELECT id, name, path, thumb_path, sha256, width, height, imported_at
-                 FROM asset WHERE sha256 = ?1",
-                params![sha256],
-                |row| {
-                    Ok(Asset {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        path: row.get(2)?,
-                        thumb_path: row.get(3)?,
-                        sha256: row.get(4)?,
-                        width: row.get(5)?,
-                        height: row.get(6)?,
-                        imported_at: row.get(7)?,
-                    })
-                },
-            )
-            .optional()?
+        // 2. 仅短时间持锁查去重，命中后立刻返回绝对路径（修复去重裂图问题）
         {
-            return Ok(existing);
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            if let Some(existing) = conn
+                .query_row(
+                    "SELECT id, name, path, thumb_path, sha256, width, height, imported_at
+                     FROM asset WHERE sha256 = ?1",
+                    params![sha256],
+                    |row| {
+                        let rel_path: String = row.get(2)?;
+                        let rel_thumb: String = row.get(3)?;
+                        Ok(Asset {
+                            id: row.get(0)?,
+                            name: row.get(1)?,
+                            path: self.resolve_path(&rel_path).to_string_lossy().to_string(),
+                            thumb_path: self.resolve_path(&rel_thumb).to_string_lossy().to_string(),
+                            sha256: row.get(4)?,
+                            width: row.get(5)?,
+                            height: row.get(6)?,
+                            imported_at: row.get(7)?,
+                        })
+                    },
+                )
+                .optional()?
+            {
+                return Ok(existing);
+            }
         }
 
-        let img =
-            image::load_from_memory(&bytes).map_err(|e| StorageError::Image(e.to_string()))?;
-        let (width, height) = (img.width(), img.height());
-
+        // 3. 无锁状态下完成文件拷贝与缩略图生成，绝不阻塞其他数据库操作
         let ext = source_path
             .extension()
             .and_then(|e| e.to_str())
@@ -235,31 +273,71 @@ impl Storage {
             .unwrap_or_else(|| "png".to_string());
 
         let rel_asset = format!("assets/{sha256}.{ext}");
-        fs::write(self.data_dir.join(&rel_asset), &bytes)?;
+        let dest_asset = self.data_dir.join(&rel_asset);
+        if !dest_asset.exists() {
+            fs::copy(source_path, &dest_asset)?;
+        }
 
         let id = Uuid::new_v4().to_string();
         let rel_thumb = format!("thumbs/{id}.jpg");
-        image_core::save_thumbnail(&img, &self.data_dir.join(&rel_thumb), 256)
+        let dest_thumb = self.data_dir.join(&rel_thumb);
+        let (width, height) = image_core::decode_and_save_thumbnail(&dest_asset, &dest_thumb, 256)
             .map_err(|e| StorageError::Image(e.to_string()))?;
 
-        let name = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("image.png")
-            .to_string();
+        let name = override_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                source_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image.png")
+                    .to_string()
+            });
         let now = Self::now_ms();
 
-        conn.execute(
-            "INSERT INTO asset (id, name, path, thumb_path, sha256, width, height, imported_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, name, rel_asset, rel_thumb, sha256, width, height, now],
-        )?;
+        // 4. 短持锁落库（并发拖入同图时忽略冲突并回读）
+        {
+            let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+            let inserted = conn.execute(
+                "INSERT OR IGNORE INTO asset (id, name, path, thumb_path, sha256, width, height, imported_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![id, name, rel_asset, rel_thumb, sha256, width, height, now],
+            )?;
+            if inserted == 0 {
+                if let Some(existing) = conn
+                    .query_row(
+                        "SELECT id, name, path, thumb_path, sha256, width, height, imported_at
+                         FROM asset WHERE sha256 = ?1",
+                        params![sha256],
+                        |row| {
+                            let rel_p: String = row.get(2)?;
+                            let rel_t: String = row.get(3)?;
+                            Ok(Asset {
+                                id: row.get(0)?,
+                                name: row.get(1)?,
+                                path: self.resolve_path(&rel_p).to_string_lossy().to_string(),
+                                thumb_path: self.resolve_path(&rel_t).to_string_lossy().to_string(),
+                                sha256: row.get(4)?,
+                                width: row.get(5)?,
+                                height: row.get(6)?,
+                                imported_at: row.get(7)?,
+                            })
+                        },
+                    )
+                    .optional()?
+                {
+                    return Ok(existing);
+                }
+            }
+        }
 
         Ok(Asset {
             id,
             name,
-            path: self.resolve_path(&rel_asset).to_string_lossy().to_string(),
-            thumb_path: self.resolve_path(&rel_thumb).to_string_lossy().to_string(),
+            path: dest_asset.to_string_lossy().to_string(),
+            thumb_path: dest_thumb.to_string_lossy().to_string(),
             sha256,
             width,
             height,
@@ -372,9 +450,10 @@ impl Storage {
             ],
         )?;
 
+        let next_title = derive_session_title(prompt);
         conn.execute(
-            "UPDATE session SET updated_at = ?1 WHERE id = ?2",
-            params![now, session_id],
+            "UPDATE session SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next_title, now, session_id],
         )?;
 
         drop(conn);
@@ -542,6 +621,53 @@ impl Storage {
         }))
     }
 
+    pub fn reopen_node_for_retry(
+        &self,
+        node_id: &str,
+        model: &str,
+    ) -> Result<TaskNode, StorageError> {
+        let existing = self
+            .get_node(node_id)?
+            .ok_or_else(|| StorageError::Validation("要重试的任务节点不存在".to_string()))?;
+
+        if existing.status != "failed" && existing.status != "canceled" {
+            return Err(StorageError::Validation(
+                "仅支持对失败或已停止的节点发起重试".to_string(),
+            ));
+        }
+
+        let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
+        let active_count: i64 = conn.query_row(
+            "SELECT COUNT(1) FROM edit
+             WHERE session_id = ?1 AND id != ?2 AND status IN ('queued', 'running')",
+            params![existing.session_id, node_id],
+            |row| row.get(0),
+        )?;
+        if active_count > 0 {
+            return Err(StorageError::Validation(
+                "当前会话有正在执行的任务节点，请等待完成或手动停止后再重试".to_string(),
+            ));
+        }
+
+        let now = Self::now_ms();
+        conn.execute(
+            "UPDATE edit
+             SET status = 'running', error_code = NULL, error_message = NULL,
+                 finished_at = NULL, model = ?1
+             WHERE id = ?2",
+            params![model, node_id],
+        )?;
+        let next_title = derive_session_title(&existing.prompt);
+        conn.execute(
+            "UPDATE session SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next_title, now, existing.session_id],
+        )?;
+        drop(conn);
+
+        self.get_node(node_id)?
+            .ok_or_else(|| StorageError::Validation("重置节点后读取失败".to_string()))
+    }
+
     pub fn mark_node_canceled(&self, node_id: &str) -> Result<(), StorageError> {
         let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
         let now = Self::now_ms();
@@ -589,7 +715,7 @@ impl Storage {
         {
             let conn = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
             conn.execute(
-                "INSERT INTO version (id, edit_id, path, width, height, latency_ms, cost_usd, accepted, created_at)
+                "INSERT OR REPLACE INTO version (id, edit_id, path, width, height, latency_ms, cost_usd, accepted, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)",
                 params![version_id, node_id, rel_path, width, height, latency_ms, cost_usd, now],
             )?;
@@ -676,5 +802,22 @@ mod tests {
         assert_eq!(nodes.len(), 2);
         assert_eq!(nodes[0].seq, 1);
         assert_eq!(nodes[1].seq, 2);
+
+        // 会话标题应自动更新为最后一次提交的提示词
+        let sessions = storage.list_sessions().expect("list sessions");
+        assert_eq!(sessions[0].title, "背景改为极简水泥墙");
+
+        // 失败后就地重试：复用同一节点 ID 与 seq，不新建节点
+        storage
+            .mark_node_failed(&n2.id, "UPSTREAM", "timeout")
+            .expect("mark #2 failed");
+        let retried = storage
+            .reopen_node_for_retry(&n2.id, "gpt-image-1")
+            .expect("reopen #2");
+        assert_eq!(retried.id, n2.id);
+        assert_eq!(retried.seq, 2);
+        assert_eq!(retried.status, "running");
+        assert!(retried.error_code.is_none());
+        assert_eq!(storage.list_session_nodes(&session.id).unwrap().len(), 2);
     }
 }

@@ -85,6 +85,14 @@ CREATE TABLE IF NOT EXISTS version (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS user (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_salt TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS app_kv (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,

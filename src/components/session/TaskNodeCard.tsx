@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
   AlertCircle,
+  BookmarkPlus,
+  Check,
   Columns2,
   CornerDownRight,
   Download,
@@ -10,13 +12,14 @@ import {
   Maximize2,
   Paintbrush,
   RotateCw,
+  Sparkles,
   Square,
 } from "lucide-react";
-import { BeforeAfter } from "@/components/preview/BeforeAfter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { toAssetUrl } from "@/services/tauri";
+import { useSettingsStore } from "@/stores/settingsStore";
 import type { TaskNode } from "@/types/domain";
 
 interface TaskNodeCardProps {
@@ -29,11 +32,19 @@ interface TaskNodeCardProps {
   onJumpToNode: (nodeId: string) => void;
   onRemix: (node: TaskNode) => void;
   onRemixWithMask: (node: TaskNode) => void;
+  onSaveToLibrary?: (node: TaskNode) => Promise<void>;
   onPromoteToBatch?: (node: TaskNode) => void;
   onRetry: (node: TaskNode) => void;
   onStop: () => void;
   onExport: (node: TaskNode) => void;
   onPreview: (src: string, label: string) => void;
+  onCompare?: (params: {
+    beforeSrc: string;
+    afterSrc: string;
+    beforeLabel: string;
+    afterLabel: string;
+    dimensions?: string;
+  }) => void;
 }
 
 const STAGE_LABEL: Record<string, string> = {
@@ -63,19 +74,42 @@ export function TaskNodeCard({
   onJumpToNode,
   onRemix,
   onRemixWithMask,
+  onSaveToLibrary,
   onPromoteToBatch,
   onRetry,
   onStop,
   onExport,
   onPreview,
+  onCompare,
 }: TaskNodeCardProps) {
-  const [compareMode, setCompareMode] = useState(false);
+  const [savingToLibrary, setSavingToLibrary] = useState(false);
+  const [savedToLibrary, setSavedToLibrary] = useState(false);
+  const retouchSkills = useSettingsStore((s) => s.retouchSkills);
+  const appliedSkill = node.params.skillId
+    ? (retouchSkills.find((s) => s.id === node.params.skillId) ?? null)
+    : null;
 
   const isRunning = node.status === "running" || node.status === "queued";
   const isSucceeded = node.status === "succeeded" && Boolean(node.output);
   const isFailed = node.status === "failed";
   const isCanceled = node.status === "canceled";
-  const canCompare = Boolean(compareBeforeSrc && isSucceeded && node.output);
+  const canCompare = Boolean(
+    compareBeforeSrc && isSucceeded && node.output && onCompare,
+  );
+
+  const handleOpenCompare = () => {
+    if (!compareBeforeSrc || !node.output || !onCompare) return;
+    onCompare({
+      beforeSrc: compareBeforeSrc,
+      afterSrc: toAssetUrl(node.output.path),
+      beforeLabel: compareBeforeLabel ?? "原图",
+      afterLabel: `节点 #${node.seq} 产出`,
+      dimensions:
+        node.output.width && node.output.height
+          ? `${node.output.width}×${node.output.height}`
+          : undefined,
+    });
+  };
 
   const statusBadge = () => {
     if (isRunning) {
@@ -122,6 +156,13 @@ export function TaskNodeCard({
           )}
 
           {node.hasMask && <Badge>局部蒙版</Badge>}
+
+          {appliedSkill && (
+            <Badge>
+              <Sparkles className="h-3 w-3" />
+              {appliedSkill.name}
+            </Badge>
+          )}
 
           {statusBadge()}
         </div>
@@ -250,28 +291,30 @@ export function TaskNodeCard({
         {/* Succeeded output (strictly single image per node) */}
         {isSucceeded && node.output && (
           <div className="space-y-3">
-            {compareMode && canCompare && compareBeforeSrc ? (
-              <div className="flex justify-center">
-                <BeforeAfter
-                  beforeSrc={compareBeforeSrc}
-                  afterSrc={toAssetUrl(node.output.path)}
-                  beforeLabel={compareBeforeLabel ?? "原图"}
-                  afterLabel={`#${node.seq} 产出`}
-                />
-              </div>
-            ) : (
-              <div className="group relative flex justify-center overflow-hidden rounded-[6px] border border-border-subtle bg-canvas p-2 checkerboard">
-                <img
-                  src={toAssetUrl(node.output.path)}
-                  alt={`节点 #${node.seq} 产出图`}
-                  onClick={() =>
-                    onPreview(
-                      toAssetUrl(node.output!.path),
-                      `节点 #${node.seq} 成品图`,
-                    )
-                  }
-                  className="max-h-[420px] w-auto max-w-full rounded-[4px] object-contain cursor-zoom-in"
-                />
+            <div className="group relative flex justify-center overflow-hidden rounded-[6px] border border-border-subtle bg-canvas p-2 checkerboard">
+              <img
+                src={toAssetUrl(node.output.path)}
+                alt={`节点 #${node.seq} 产出图`}
+                onClick={() =>
+                  onPreview(
+                    toAssetUrl(node.output!.path),
+                    `节点 #${node.seq} 成品图`,
+                  )
+                }
+                className="max-h-[420px] w-auto max-w-full rounded-[4px] object-contain cursor-zoom-in"
+              />
+              <div className="absolute right-3 top-3 flex items-center gap-1.5 opacity-0 transition-opacity group-hover:opacity-100">
+                {canCompare && (
+                  <button
+                    type="button"
+                    onClick={handleOpenCompare}
+                    className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-border-default bg-surface/90 px-2 text-[11px] font-medium text-fg-secondary hover:text-fg-primary cursor-pointer"
+                    title="大屏 A/B 对比"
+                  >
+                    <Columns2 className="h-3.5 w-3.5" />
+                    A/B 对比
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -280,13 +323,13 @@ export function TaskNodeCard({
                       `节点 #${node.seq} 成品图`,
                     )
                   }
-                  className="absolute right-3 top-3 inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-border-default bg-surface/90 text-fg-secondary opacity-0 transition-opacity hover:text-fg-primary group-hover:opacity-100 cursor-pointer"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-border-default bg-surface/90 text-fg-secondary hover:text-fg-primary cursor-pointer"
                   title="放大预览"
                 >
                   <Maximize2 className="h-3.5 w-3.5" />
                 </button>
               </div>
-            )}
+            </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[11px] text-fg-muted">
@@ -294,13 +337,14 @@ export function TaskNodeCard({
                 <span>单图成品 · 原图只读保留</span>
                 {canCompare && (
                   <Button
-                    variant={compareMode ? "primary" : "ghost"}
+                    variant="secondary"
                     size="sm"
-                    onClick={() => setCompareMode((v) => !v)}
+                    onClick={handleOpenCompare}
                     className="h-6 px-2 text-[11px]"
+                    title="打开全屏 A/B 对比（支持卷帘与并排缩放）"
                   >
                     <Columns2 className="h-3 w-3" />
-                    {compareMode ? "退出 A/B 对比" : "A/B 对比"}
+                    大屏 A/B 对比
                   </Button>
                 )}
               </div>
@@ -314,6 +358,32 @@ export function TaskNodeCard({
                     title="将此节点提示词带入批量生产矩阵"
                   >
                     发起批量
+                  </Button>
+                )}
+                {onSaveToLibrary && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={savingToLibrary}
+                    onClick={async () => {
+                      setSavingToLibrary(true);
+                      try {
+                        await onSaveToLibrary(node);
+                        setSavedToLibrary(true);
+                      } finally {
+                        setSavingToLibrary(false);
+                      }
+                    }}
+                    title="将该成品图保存到素材库，后续可在提示词中用 @ 引用"
+                  >
+                    {savingToLibrary ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : savedToLibrary ? (
+                      <Check className="h-3.5 w-3.5 text-success" />
+                    ) : (
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                    )}
+                    {savedToLibrary ? "已入库" : "加入素材库"}
                   </Button>
                 )}
                 <Button

@@ -72,8 +72,11 @@ describe("sessionStore 会话单活与二次创作流转", () => {
     expect(n2?.seq).toBe(2);
     expect(n2?.parentNodeId).toBe(completedNode.id);
     expect(n2?.parentSeq).toBe(1);
-    // 新节点追加在底部
+    // 新节点追加在底部，且会话标题自动更新为最后一次提示词
     expect(useSessionStore.getState().nodes.map((n) => n.seq)).toEqual([1, 2]);
+    expect(useSessionStore.getState().sessions[0].title).toBe(
+      "把背景替换成哑光水泥墙",
+    );
   });
 
   it("支持携带蒙版提交与失败/停止节点一键重试", async () => {
@@ -94,8 +97,10 @@ describe("sessionStore 会话单活与二次创作流转", () => {
     expect(useSessionStore.getState().getActiveRunningNode()).toBeNull();
 
     const retried = await useSessionStore.getState().retryNode(n1!.id);
-    expect(retried?.seq).toBe(2);
+    expect(retried?.id).toBe(n1!.id);
+    expect(retried?.seq).toBe(1);
     expect(retried?.status).toBe("running");
     expect(retried?.prompt).toBe("只把袖口改为白色");
+    expect(useSessionStore.getState().nodes).toHaveLength(1);
   });
 });
