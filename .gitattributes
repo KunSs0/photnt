@@ -1,0 +1,13 @@
+# 统一换行，避免 Windows 端把工作流/脚本写成 CRLF
+* text=auto eol=lf
+
+# 二进制资产不要做文本转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.dmg binary
+*.msi binary
+*.exe binary

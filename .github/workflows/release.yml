@@ -1,0 +1,136 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（如 v0.1.0，需已存在）'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '20'
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  RUST_BACKTRACE: '1'
+
+jobs:
+  preflight:
+    name: 版本一致性校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: tag 必须与 package.json / tauri.conf.json 的 version 一致
+        run: |
+          set -euo pipefail
+          TAG="${TAG#v}"
+          PKG=$(node -p "require('./package.json').version")
+          TAURI=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "tag=$TAG package=$PKG tauri=$TAURI"
+          [ "$TAG" = "$PKG" ] || { echo "::error::tag 与 package.json 版本不一致"; exit 1; }
+          [ "$TAG" = "$TAURI" ] || { echo "::error::tag 与 tauri.conf.json 版本不一致"; exit 1; }
+
+  build:
+    name: 构建 ${{ matrix.name }}
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS：universal（Intel + Apple Silicon），签名与公证在 CI 内完成
+          - platform: macos-14
+            name: macOS universal (dmg)
+            args: '--target universal-apple-darwin'
+          # Windows 10/11 x64
+          - platform: windows-latest
+            name: Windows (msi + nsis)
+            args: ''
+        # 只发 Windows 与 macOS；Linux 不在发布范围（见 ARCHITECTURE §2 D9）
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      # macOS 需要两条目标架构，供 lipo 合成 universal
+      - name: Rust toolchain (macOS)
+        if: matrix.platform == 'macos-14'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust toolchain (Windows)
+        if: matrix.platform != 'macos-14'
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.platform }}
+
+      # Windows / macOS 之外不再安装 Linux 依赖（不发 Linux 包）
+      - run: npm ci
+
+      - name: 构建并发布到 GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+          # —— Tauri updater 签名（Windows / macOS 共用）——
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+          # —— macOS Developer ID 签名 + 公证（仅 macos runner 生效）——
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+
+          # —— 可选：Windows 代码签名 ——
+          # WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERT_PFX }}
+          # WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: 'Photnt ${{ env.TAG }}'
+          releaseBody: |
+            ## 下载
+
+            | 平台 | 文件 |
+            |---|---|
+            | macOS 11+（Intel / Apple Silicon） | `*_universal.dmg` |
+            | Windows 10+ (x64) | `*_x64-setup.exe` / `*_x64_en-US.msi` |
+
+            > macOS 首次打开若提示"无法验证开发者"，请 **右键 → 打开** 一次，或执行
+            > `xattr -dr com.apple.quarantine /Applications/Photnt.app`。
+
+            API Key 只保存在本机钥匙串，首次使用请在「设置 → Provider」填入自己的
+            `baseUrl` / `apiKey` / `model`。
+          releaseDraft: true          # 先建草稿，人工验证产物后再 Publish
+          prerelease: false
+          args: ${{ matrix.args }}
+
+      - name: 产物清单
+        if: always()
+        shell: bash
+        run: |
+          echo "artifacts:"
+          find . -maxdepth 4 -type f \
+            \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
+               -o -name '*.sig' -o -name 'latest.json' \) \
+            -print0 2>/dev/null \
+          | while IFS= read -r -d '' f; do ls -lh "$f"; done || true
