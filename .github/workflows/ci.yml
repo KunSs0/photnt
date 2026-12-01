@@ -102,7 +102,6 @@ jobs:
     needs: [guard, web, rust]
     if: needs.guard.outputs.app == 'true'
     runs-on: ubuntu-22.04
-    needs: [web, rust]
     steps:
       - uses: actions/checkout@v4
 
