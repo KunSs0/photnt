@@ -48,7 +48,7 @@ jobs:
       matrix:
         include:
           # macOS：universal（Intel + Apple Silicon）
-          - platform: macos-14
+          - platform: macos-latest
             name: macOS universal (dmg)
             args: '--target universal-apple-darwin --bundles dmg'
           # Windows 10/11 x64
@@ -68,13 +68,13 @@ jobs:
 
       # macOS 需要两条目标架构，供 lipo 合成 universal
       - name: Rust toolchain (macOS)
-        if: matrix.platform == 'macos-14'
+        if: startsWith(matrix.platform, 'macos')
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust toolchain (Windows)
-        if: matrix.platform != 'macos-14'
+        if: ${{ !startsWith(matrix.platform, 'macos') }}
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
