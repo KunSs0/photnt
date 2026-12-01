@@ -17,8 +17,28 @@ env:
   RUST_BACKTRACE: '1'
 
 jobs:
+  # 文档阶段仓库里还没有 package.json / src-tauri，构建类任务自动跳过，
+  # 等 M1 的工程骨架落地后无需改 workflow 即可自动启用。
+  guard:
+    name: 检测工程骨架
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.check.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ -f package.json ] && [ -f src-tauri/Cargo.toml ]; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::尚未发现 package.json / src-tauri，跳过构建类检查"
+          fi
+
   web:
     name: Web / 类型·Lint·单测·构建
+    needs: guard
+    if: needs.guard.outputs.app == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +64,8 @@ jobs:
 
   rust:
     name: Rust / fmt·clippy·test
+    needs: guard
+    if: needs.guard.outputs.app == 'true'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -77,6 +99,8 @@ jobs:
 
   smoke:
     name: 冒烟构建（ubuntu，仅验编译；发版只出 Win/macOS）
+    needs: [guard, web, rust]
+    if: needs.guard.outputs.app == 'true'
     runs-on: ubuntu-22.04
     needs: [web, rust]
     steps:
