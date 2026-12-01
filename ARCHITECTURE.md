@@ -4,15 +4,15 @@
 
 | 项 | 值 |
 |---|---|
-| 文档版本 | v0.2（草案） |
+| 文档版本 | v0.2.5（草案） |
 | 日期 | 2026-12-01 |
 | 应用标识 | `dev.photnt.desktop` |
 | 命名约定 | 仓库/标识用 `photnt`；用户可见的显示名用 `Photnt`；macOS 产物为 `Photnt.app` |
 | 产品定位 | **AI 驱动的图像生产**：生成 + 编辑 + 批量 + 规格化交付（静态图） |
 | 产物形态 | Windows `.msi` / `.exe`、macOS `.dmg`（universal） |
-| 技术栈 | React 19 + TypeScript + Vite + Tailwind + Zustand ／ Tauri 2 ／ Rust ／ SQLite |
+| 技术栈 | React 19 + TypeScript + Vite + Tailwind + shadcn/ui + Zustand ／ Tauri 2 ／ Rust ／ SQLite |
 | 构建 | GitHub Actions：`macos-14` + `windows-latest`（测试环节复用 ubuntu 省额度） |
-| 变更记录 | v0.2：定位由"修图工作台"改为"AI 图像生产"；构建目标收敛为 Windows + macOS。v0.2.1：产品标识统一为 `photnt`（非 PhotoTnt / phototnt）。v0.2.2：显示名 `Photnt`，标识与包名后缀保持 `photnt` |
+| 变更记录 | v0.2：定位由"修图工作台"改为"AI 图像生产"；构建目标收敛为 Windows + macOS。v0.2.1：产品标识统一为 `photnt`（非 PhotoTnt / phototnt）。v0.2.2：显示名 `Photnt`，标识与包名后缀保持 `photnt`。v0.2.3：定稿视觉主题与配色方案（灰黑商务简洁风 · 暗房中性灰 Design Tokens）。v0.2.4：确定 UI 组件库选型（shadcn/ui + Base UI 底层 + Lucide 图标及工作台轻量配件）。v0.2.5：定稿会话级核心交互模型（Session → 底部追加任务节点流、多参考图单产出、会话内单活串行锁、基于已完成节点二次创作） |
 
 ---
 
@@ -69,7 +69,9 @@
 | 层 | 选型 | 作用 |
 |---|---|---|
 | UI | React 19 + TypeScript 5 + Vite 6 | 组件与构建 |
-| 样式 | Tailwind CSS 4 | 原子类，免设计系统 |
+| 样式 | Tailwind CSS 4 | 原子类 + `@theme inline` 暗房中性灰语义变量 |
+| 组件库 | shadcn/ui（Base UI `@base-ui/react` 底层）+ `lucide-react` | 按需拷贝源码至 `src/components/ui/`，零重型运行时，原生含 `Slider`/`NumberField`/`Dialog`/`ContextMenu` 等工作台控件 |
+| 工作台配件 | `react-resizable-panels`、`sonner`、`@tanstack/react-virtual`（M2 按需） | 面板分栏拖拽、轻量暗黑 Toast、大批次/素材虚拟滚动 |
 | 状态 | Zustand 5 | 编辑器状态、队列、设置（比 Redux 轻） |
 | 画布 | 原生 Canvas 2D（`OffscreenCanvas` 可选）+ `PointerEvent` | 蒙版涂抹、缩放平移、笔刷预览 |
 | 桥接 | `@tauri-apps/api` v2（`invoke` / `listen`）+ 插件 `dialog` `fs` `opener` `updater` `store` | 与 Rust 通信 |
@@ -94,25 +96,28 @@ photnt/
 │  ├─ ci.yml                    # PR 质量门
 │  └─ release.yml               # tag 触发 Windows + macOS 发版
 ├─ package.json
+├─ components.json              # shadcn/ui 配置（Base UI + Tailwind 4 + 语义变量）
 ├─ vite.config.ts
 ├─ tsconfig.json
 ├─ index.html
 ├─ src/                         # 前端
 │  ├─ main.tsx
 │  ├─ App.tsx
-│  ├─ routes/                   # library / editor / batch / queue / settings
+│  ├─ routes/                   # sessions(主工作台) / library / batch / queue / settings
 │  ├─ components/
-│  │  ├─ mask/                  # MaskCanvas, BrushToolbar, ZoomPan
+│  │  ├─ session/               # SessionSidebar, TaskNodeCard, ComposerBar
+│  │  ├─ mask/                  # MaskModal, MaskCanvas, BrushToolbar, ZoomPan
 │  │  ├─ batch/                 # BatchMatrix, CostGauge, ProgressGrid
-│  │  ├─ preview/               # BeforeAfter, VersionStrip
-│  │  └─ ui/                    # Button, Slider, Dialog…
-│  ├─ stores/                   # editorStore, libraryStore, batchStore, queueStore, settingsStore
+│  │  ├─ preview/               # BeforeAfter, ImageLightbox
+│  │  └─ ui/                    # shadcn/ui 源码组件（Button, Slider, NumberField, Dialog…）
+│  ├─ lib/                      # utils.ts（cn 类名合并）等通用前端工具
+│  ├─ stores/                   # sessionStore, maskStore, libraryStore, batchStore, queueStore, settingsStore
 │  ├─ services/
 │  │  ├─ tauri/                 # invoke 封装（唯一的 Rust 边界）
 │  │  ├─ prompt/                # 提示词编译（模板变量 + preserve/negative 约束）
 │  │  ├─ spec/                  # 输出规格：尺寸/格式/命名/目录（电商·社媒·印刷）
 │  │  └─ export/                # 导出执行与预设
-│  ├─ styles/
+│  ├─ styles/                   # tokens.css（暗房中性灰主题变量）+ globals.css
 │  └─ types/                    # 与 Rust DTO 镜像的类型
 └─ src-tauri/
    ├─ tauri.conf.json
@@ -125,8 +130,9 @@ photnt/
       ├─ main.rs
       ├─ lib.rs                 # Builder + 命令注册
       ├─ commands/
-      │  ├─ edit.rs             # edit_start / edit_cancel
-      │  ├─ generate.rs         # generate_start
+      │  ├─ session.rs          # 会话 CRUD、节点提交（单活校验）、二次创作、手动停止
+      │  ├─ edit.rs             # 图像编辑执行与取消
+      │  ├─ generate.rs         # 纯文生图执行
       │  ├─ batch.rs            # 批次：素材×模板矩阵、并发、断点续跑、成本熔断
       │  ├─ library.rs          # 项目/资产 CRUD
       │  ├─ export.rs           # 规格化导出与预设
@@ -149,10 +155,10 @@ photnt/
 
 ```
 ┌────────────────────────── WebView (React 19) ──────────────────────────┐
-│  routes/editor                                                          │
-│   ├─ MaskCanvas ──(mask PNG bytes)──┐                                   │
-│   ├─ PromptBar ───(prompt/params)───┤                                   │
-│   └─ VersionStrip ◀──(result bytes)─┼── stores (Zustand)               │
+│  routes/sessions（主工作台）                                            │
+│   ├─ MaskModal ────(mask PNG bytes)─┐                                   │
+│   ├─ ComposerBar ──(images+prompt)──┤                                   │
+│   └─ TaskNodeCard ◀(result + meta)──┼── stores (Zustand)               │
 │                                     ▼                                   │
 │                         services/tauri (invoke/listen)                  │
 └─────────────────────────────────────┬───────────────────────────────────┘
@@ -160,7 +166,7 @@ photnt/
 ┌─────────────────────────────────────▼───────────────────────────────────┐
 │                          Rust core (src-tauri)                          │
 │                                                                         │
-│  commands/edit ──► runtime(闸门·重试·超时) ──► upstream/openai_images    │
+│  commands/session ──► runtime(闸门·重试·超时) ──► upstream/openai_images │
 │       │                    │                        │                   │
 │       │                    │                        ▼                   │
 │       │                    │              reqwest ──► 用户配置的 baseUrl │
@@ -183,31 +189,41 @@ photnt/
 
 | 路由 | 职责 |
 |---|---|
-| `/library` | 素材库：导入文件夹、缩略图网格、多选、批次发起入口 |
-| `/editor/:assetId` | 精修：画布 + 蒙版工具栏 + 提示词 + 版本条 |
+| `/sessions/:sessionId`（默认首页） | **核心会话工作台**：左侧会话列表 + 中间任务节点流 + 底部创作输入台 + 按需蒙版精修浮层 |
+| `/library` | 素材库：导入文件夹、缩略图网格、多选、发起会话或批次入口 |
 | `/batch/:batchId` | 生产批次：素材 × 模板矩阵、并发与进度、成本熔断、失败重试 |
 | `/queue` | 全局任务队列（排队/运行/失败重试/取消） |
 | `/settings` | Provider 配置、规格与导出预设、快捷键、关于/更新 |
 
-### 6.2 编辑器状态机
+### 6.2 会话级核心交互与状态机（定稿）
 
-```
-idle ──paint mask──► maskReady ──submit──► uploading ──► generating
-  ▲                     ▲                                   │
-  │                     └──────── fail (可重试) ◀────────────┤
-  └──────── accept/reject ◀── compositing ◀── result ◀──────┘
+Photnt 以 **会话（Session）→ 任务节点流（Task Node）** 为核心创作交互模型：
+
+1. **会话驱动**：新建会话后进入主工作台；用户拖入图片或选择本地图片（支持 0 张纯文生图、1 张主图或多张参考图，上限 16 张；可对主图按需弹出暗房蒙版浮层局部涂抹），输入提示词并提交。
+2. **底部追加节点（线性时间流）**：提交后，会话主区域**最底部**立刻追加一个任务节点（按 `#1`、`#2`、`#3`… 递增）并自动滚至可视区；节点卡片完整呈现本次任务的输入图片/蒙版标记、提示词、参数、执行进度、耗时/估算成本与最终产出。
+3. **单图产出原则**：输入侧支持多张参考图，但**每个任务节点固定产出 1 张成品图**（`n = 1`），不做多图候选宫格；节点与产出严格 1:1，交互聚焦、心智最轻。
+4. **会话内单活串行锁**：提交后，当前会话进入运行锁定态——**必须等待当前节点任务完成，期间禁止在本会话提交新任务**，除非用户点击「停止」手动中止当前任务（Rust 侧 abort）。任务结束（完成 / 失败 / 已停止）后自动解锁输入台。
+5. **基于已完成节点的二次创作（最核心闭环）**：
+   - 在任意**已完成节点 `#N`** 上点击 **「基于此节点二次创作」**（或 **「涂蒙版再改」**），该节点的产出图自动载入底部输入台作为基准图，并显示来源标签 `↳ 基于 #N`（可随时取消、追加其他参考图或再涂蒙版）。
+   - 提交后生成新节点 `#M`，落库记录 `parent_edit_id = #N`，节点顶部显示 `↳ 基于 #N` 血缘标签（点击可定位并高亮父节点）。
+   - 支持**多分支迭代**：可从 `#1` 连续改出 `#2 → #3`，也可随时回到 `#1` 另起分支 `#4（↳ 基于 #1）`，历史节点全部不可变保留，便于 A/B 对比与追溯。
+
+```text
+idle ──拖图/输提示词(可选涂蒙版/引用#N二创)──► ready ──提交(底部追加#M并锁本会话)──► running(uploading→generating→compositing)
+  ▲                                                                                                │
+  ├──────────────────────── 手动停止(canceled) / 失败(failed, 可重试) ◀─────────────────────────────┤
+  └──────────────────────── 完成(succeeded, 产出单图, 解锁输入台, 可二创/对比/导出) ◀─────────────────┘
 ```
 
-- `maskReady` 才允许提交；蒙版为空时按钮禁用（避免整图重绘白白烧钱）。
-- `generating` 期间锁参数，但允许 `cancel`（Rust 侧 abort + 丢弃结果）。
-- 合成完成后进入 `review`：A/B 对比、接受（生成版本）或拒绝（丢弃临时文件）。
+- 节点完成后可在卡片内直接 **A/B 滑块对比**（与输入主图或父节点成品对比）、**放大检视**、**基于此节点二次创作**、**按规格导出**，或沉淀提示词/参数发起批量生产。
+- `running` 期间本会话输入台锁定参数与提交按钮，仅保留 **「停止」** 按钮（调用 `node_stop` 中止请求并标记 `canceled`）。
 
 ### 6.3 蒙版画布要点
 
 - **坐标归一化**：画布内部统一按"原图坐标系"存笔画点（`x,y ∈ [0,1]`），缩放/窗口变化不丢精度；导出时按原图尺寸重绘。
 - **双缓冲**：`maskLayer`（红 50% 半透明预览）+ `exportCanvas`（纯黑白/带 alpha 的导出位图），预览与导出分离，避免颜色渗进 alpha。
 - **笔刷**：`globalCompositeOperation = 'destination-out'` 做橡皮；硬度用径向渐变实现；`pointerrawupdate` 事件 + `requestAnimationFrame` 合批，避免每点重绘。
-- **导出**：`canvas.convertToBlob({type:'image/png'})` → `ArrayBuffer` → `invoke('edit_start', { maskPng: Array.from(new Uint8Array(buf)) })`（或用 `tauri::ipc::Response` 走二进制通道，见 §7.3）。
+- **导出**：`canvas.convertToBlob({type:'image/png'})` → `ArrayBuffer` → `invoke('node_submit', { maskPng: Array.from(new Uint8Array(buf)), ... })`（或用 `tauri::ipc::Response` / 临时文件路径走二进制通道，见 §7.3）。
 - **快捷键**：`B` 画笔、`E` 橡皮、`[`/`]` 笔刷大小、`空格` 拖动、`Ctrl/Cmd+Enter` 提交、`Ctrl/Cmd+Z` 撤销（笔画栈，上限 50 步）。
 
 ### 6.4 状态分片（Zustand）
@@ -215,8 +231,9 @@ idle ──paint mask──► maskReady ──submit──► uploading ──�
 | store | 关键字段 | 持久化 |
 |---|---|---|
 | `settingsStore` | `baseUrl`、`model`、`capabilities`、`exportPreset` | 走 Rust `settings`（SQLite），**不含 key** |
+| `sessionStore` | `sessions[]`、`activeSessionId`、`nodes[]`、`activeNodeId`（运行锁）、`composerDraft`（`remixFromNodeId`、`inputAssets[]`、`prompt`、`params`） | 会话与节点落 SQLite；输入草稿驻内存 |
+| `maskStore` | `open`、`targetImage`、`strokes[]`、`brushSize`、`hardness`、`maskBlob` | 内存（确认后随本次提交落盘） |
 | `libraryStore` | `assets[]`、`selectedIds`、`filter` | 从 Rust 拉，前端只缓存 |
-| `editorStore` | `assetId`、`strokes[]`、`params`、`phase`、`versions[]` | 内存；崩溃恢复靠 SQLite 草稿 |
 | `batchStore` | `batchId`、`matrix`、`costCap`、`progress` | 事件镜像 + 阶段快照 |
 | `queueStore` | `jobs[]`、`concurrency` | 订阅 Rust 事件镜像 |
 
@@ -236,6 +253,119 @@ idle ──paint mask──► maskReady ──submit──► uploading ──�
 - **失败隔离**：单 unit 失败不阻塞整批；`retryable` 的进重试队列，其余标记"人工处理"。
 - **产物命名**：`{batch}_{素材名}_{规格}_{序号}.{ext}`，重名自动加后缀，**绝不覆盖**已有文件。
 
+### 6.6 视觉主题与配色规范（定稿：暗房中性灰）
+
+全应用采用**灰黑商务简洁风（暗房中性灰）**，首版仅维护单套暗色主题（不做浅色切换）：零色偏纯灰阶避免干扰人眼对修图白平衡与色彩的判断，同时通过克制的明度层级与 `1px` 细腻边框呈现专业商务质感。
+
+#### 语义色 Token 表
+
+| 分组 | Token | 色值 | 用途 |
+|---|---|---|---|
+| **表面层级** | `--bg-canvas` | `#0B0B0C` | 精修画布区底色、最深层工作区 |
+| | `--bg-app` | `#111113` | 应用主背景、侧边导航、标题栏 |
+| | `--bg-surface` | `#18181B` | 参数面板、卡片、批次行、弹窗底色 |
+| | `--bg-elevated` | `#1F1F23` | 下拉菜单、Tooltip、浮层控件 |
+| | `--bg-hover` | `#232327` | 列表/按钮悬浮态、输入框底色 |
+| | `--bg-active` | `#2C2C31` | 选中项背景、按下态 |
+| **边框与聚焦** | `--border-subtle` | `rgba(255, 255, 255, 0.07)` | 面板分区线、表格分割线 |
+| | `--border-default` | `#27272A` | 输入框、次按钮、卡片默认描边 |
+| | `--border-strong` | `#3F3F46` | 悬浮描边、激活态控件边界 |
+| | `--ring-focus` | `rgba(244, 244, 245, 0.45)` | 键盘焦点环（可访问性） |
+| **文字层级** | `--text-primary` | `#FAFAFA` | 标题、正文、核心数值 |
+| | `--text-secondary` | `#A1A1AA` | 参数标签、副标题、表头 |
+| | `--text-muted` | `#71717A` | 占位符、快捷键提示、耗时/元信息 |
+| | `--text-disabled` | `#52525B` | 禁用态文字与图标 |
+| **操作按钮** | `--action-primary-bg` | `#F4F4F5` | 主按钮（开始生成 / 采纳 / 导出），hover `#FFFFFF` |
+| | `--action-primary-fg` | `#09090B` | 主按钮文字（高对比白底黑字） |
+| | `--action-secondary-bg` | `#232327` | 次按钮底色，hover `#2C2C31` |
+| | `--action-secondary-fg` | `#FAFAFA` | 次按钮文字 |
+| **语义状态** | `--status-success` | `#22C55E` | 任务完成、连接探测通过、已采纳 |
+| | `--status-warning` | `#F59E0B` | 成本熔断警告、批次暂停、能力降级提示 |
+| | `--status-danger` | `#EF4444` | 失败报错、删除/取消破坏性操作 |
+| | `--status-running` | `#E4E4E7` | 队列运行中进度条与呼吸态（保持黑白克制） |
+| **画布专用** | `--mask-overlay` | `rgba(239, 68, 68, 0.45)` | 默认蒙版涂抹预览色 |
+| | `--mask-overlay-alt` | `rgba(34, 211, 238, 0.45)` | 画面主体偏红时的备选蒙版预览色 |
+| | `--checker-a` / `--checker-b` | `#141416` / `#1C1C1F` | 透明背景图片棋盘格 |
+
+#### 落地配置（`src/styles/tokens.css`，Tailwind CSS 4）
+
+```css
+:root {
+  color-scheme: dark;
+
+  --bg-canvas: #0b0b0c;
+  --bg-app: #111113;
+  --bg-surface: #18181b;
+  --bg-elevated: #1f1f23;
+  --bg-hover: #232327;
+  --bg-active: #2c2c31;
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: #27272a;
+  --border-strong: #3f3f46;
+  --ring-focus: rgba(244, 244, 245, 0.45);
+
+  --text-primary: #fafafa;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --text-disabled: #52525b;
+
+  --action-primary-bg: #f4f4f5;
+  --action-primary-hover: #ffffff;
+  --action-primary-fg: #09090b;
+  --action-secondary-bg: #232327;
+  --action-secondary-hover: #2c2c31;
+  --action-secondary-fg: #fafafa;
+
+  --status-success: #22c55e;
+  --status-warning: #f59e0b;
+  --status-danger: #ef4444;
+  --status-running: #e4e4e7;
+
+  --mask-overlay: rgba(239, 68, 68, 0.45);
+  --mask-overlay-alt: rgba(34, 211, 238, 0.45);
+  --checker-a: #141416;
+  --checker-b: #1c1c1f;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-app: var(--bg-app);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+
+  --color-border-subtle: var(--border-subtle);
+  --color-border-default: var(--border-default);
+  --color-border-strong: var(--border-strong);
+
+  --color-fg-primary: var(--text-primary);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-muted: var(--text-muted);
+  --color-fg-disabled: var(--text-disabled);
+
+  --color-primary: var(--action-primary-bg);
+  --color-primary-hover: var(--action-primary-hover);
+  --color-primary-fg: var(--action-primary-fg);
+  --color-secondary: var(--action-secondary-bg);
+  --color-secondary-hover: var(--action-secondary-hover);
+  --color-secondary-fg: var(--action-secondary-fg);
+
+  --color-success: var(--status-success);
+  --color-warning: var(--status-warning);
+  --color-danger: var(--status-danger);
+  --color-running: var(--status-running);
+}
+```
+
+#### 用色与质感铁律
+
+- **禁止硬编码与偏色灰**：组件内一律引用上述语义 Token（如 `bg-surface`、`text-fg-secondary`、`border-border-subtle`），禁止混用带蓝偏色的 `slate-*` / `gray-*`。
+- **彩色严格克制**：不做大面积彩色背景、荧光描边或霓虹渐变；彩色只允许出现在状态徽标、成本熔断告警、危险操作与蒙版画笔上。
+- **边框优先于阴影**：常规分区与卡片只用 `1px` 细腻描边，仅弹窗/下拉浮层叠克制投影（`0 12px 32px rgba(0,0,0,0.45)`）。
+- **圆角与排版**：工作台控件统一克制小圆角（按钮/输入框 `6px`、面板卡片 `8px`、弹窗 `10px`）；成本、耗时、尺寸与批次进度统一启用 `tabular-nums` 等宽数字对齐。
+
 ---
 
 ## 7. Tauri 桥接层
@@ -249,9 +379,12 @@ idle ──paint mask──► maskReady ──submit──► uploading ──�
 | `secret_set` | `{account, secret}` | `()` | 写 keyring（`service = dev.photnt.desktop`） |
 | `secret_has` | `{account}` | `bool` | 只回存在性，绝不回读明文给前端 |
 | `asset_import` | `{paths: string[]}` | `Asset[]` | 复制/登记、算 hash、生成缩略图 |
-| `edit_start` | `{assetId, prompt, maskPng: bytes, params}` | `{jobId}` | 立即返回，进度靠事件 |
-| `edit_cancel` | `{jobId}` | `()` | abort |
-| `generate_start` | `{prompt, params}` | `{jobId}` | 文生图（无蒙版） |
+| `session_list` / `session_create` | — / `{title?}` | `Session[]` / `Session` | 会话列表与新建会话 |
+| `session_rename` / `session_delete` | `{sessionId, title}` / `{sessionId}` | `()` | 会话重命名与归档/删除 |
+| `session_get_nodes` | `{sessionId}` | `TaskNode[]` | 拉取会话内按 `seq ASC` 排序的全部任务节点 |
+| `node_submit` | `{sessionId, parentNodeId?, inputAssetIds, prompt, maskPng?, params}` | `TaskNode` | 校验本会话无活跃任务后追加节点（固定单产出 `n=1`）并启动，进度靠事件 |
+| `node_stop` | `{nodeId}` | `()` | 手动停止运行中的节点（abort）并解锁本会话 |
+| `node_retry` | `{nodeId}` | `TaskNode` | 针对失败/已停止节点重新发起 |
 | `batch_create` | `{assetIds, presetIds, promptTemplate, specIds}` | `{batchId, units, estCost}` | 展开矩阵并预估成本 |
 | `batch_start` / `batch_pause` | `{batchId}` | `()` | 启动/暂停（支持断点续跑） |
 | `batch_export` | `{batchId, preset}` | `{zipPath}` | 整批按规格导出，可打 zip |
@@ -284,7 +417,7 @@ idle ──paint mask──► maskReady ──submit──► uploading ──�
 ### 7.3 二进制传输
 
 - 小图（≤ 8 MB）：base64 走 `invoke` 参数，简单。
-- 大图/蒙版：用 `tauri::ipc::Response` 直接回二进制，或在 `edit_start` 里传临时文件路径（Rust 侧 `$APPDATA/tmp/{uuid}.png`），避免 JSON 序列化膨胀 33%。
+- 大图/蒙版：用 `tauri::ipc::Response` 直接回二进制，或在 `node_submit` 里传临时文件路径（Rust 侧 `$APPDATA/tmp/{uuid}.png`），避免 JSON 序列化膨胀 33%。
 - **推荐**：前端把蒙版画到 `OffscreenCanvas` → `convertToBlob` → 通过 `fs` 插件写入 app 缓存目录 → 只把路径交给 Rust。
 
 ---
@@ -336,6 +469,15 @@ pub fn compose_patch(original: &RgbaImage, generated: &RgbaImage, mask: &GrayIma
 ```sql
 CREATE TABLE project (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL);
 
+CREATE TABLE session (                     -- 会话（一次独立创作主题）
+  id TEXT PRIMARY KEY,
+  project_id TEXT REFERENCES project(id),
+  title TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE preset (                      -- 规格 / 风格 / 导出模板
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -364,35 +506,41 @@ CREATE TABLE asset (                       -- 一张素材（原图，只读）
   imported_at INTEGER NOT NULL
 );
 
-CREATE TABLE edit (                        -- 一次生产/编辑请求（一个 unit）
+CREATE TABLE edit (                        -- 一次任务节点 / 批次 unit（固定单图产出 n=1）
   id TEXT PRIMARY KEY,
-  asset_id TEXT REFERENCES asset(id),      -- 纯文生图时为 NULL
-  batch_id TEXT REFERENCES batch(id),      -- 单张精修时为 NULL
+  session_id TEXT REFERENCES session(id),  -- 会话任务非空；独立批次任务可为 NULL
+  seq INTEGER,                             -- 会话内自增节点序号（#1, #2, ...）
+  parent_edit_id TEXT REFERENCES edit(id), -- 二次创作来源父节点 ID（形成血缘链）
+  asset_id TEXT REFERENCES asset(id),      -- 主输入素材（纯文生图或基于父节点二创时可为 NULL）
+  input_asset_ids_json TEXT,               -- 本次参考图 asset_id 列表（支持多参考图，≤16 张）
+  batch_id TEXT REFERENCES batch(id),      -- 会话单任务时为 NULL
   prompt TEXT NOT NULL,
-  mask_path TEXT,                          -- 相对路径，可空（纯参考图编辑）
-  params_json TEXT NOT NULL,               -- size/quality/format/...
+  mask_path TEXT,                          -- 相对路径，可空（纯参考图编辑/文生图）
+  params_json TEXT NOT NULL,               -- size/quality/format/paste_back/...
   status TEXT NOT NULL,                    -- queued|running|succeeded|failed|canceled
   error_code TEXT, error_message TEXT,
   provider TEXT NOT NULL, model TEXT NOT NULL,
   created_at INTEGER NOT NULL, finished_at INTEGER
 );
 
-CREATE TABLE version (                     -- 一次成功产出
+CREATE TABLE version (                     -- 任务节点的单张成品产出（与 edit 1:1）
   id TEXT PRIMARY KEY,
-  edit_id TEXT NOT NULL REFERENCES edit(id),
+  edit_id TEXT NOT NULL UNIQUE REFERENCES edit(id),
   path TEXT NOT NULL,                      -- 合成后的 PNG/WebP
   width INTEGER NOT NULL, height INTEGER NOT NULL,
   latency_ms INTEGER, cost_usd REAL,       -- 来自 usage，缺失则 NULL
-  accepted INTEGER NOT NULL DEFAULT 0,     -- 0 草稿 / 1 已采纳
+  accepted INTEGER NOT NULL DEFAULT 0,     -- 0 默认 / 1 标星采纳
   created_at INTEGER NOT NULL
 );
 
 CREATE INDEX idx_version_edit ON version(edit_id);
+CREATE INDEX idx_edit_session ON edit(session_id, seq ASC);
+CREATE INDEX idx_edit_parent ON edit(parent_edit_id);
 CREATE INDEX idx_edit_asset ON edit(asset_id, created_at DESC);
 CREATE INDEX idx_edit_batch ON edit(batch_id, status);
 ```
 
-> `edit` 同时承担"单张精修"和"批次 unit"两种角色：`batch_id IS NULL` 即单张任务。这样队列、重试、成本统计只有一套代码，不用维护两条链路。
+> `edit` 同时承担"会话任务节点"和"批次 unit"两种角色：`session_id IS NOT NULL` 为会话内单活节点（按 `seq` 底部追加，通过 `parent_edit_id` 串联二次创作血缘）；`batch_id IS NOT NULL` 为批量 unit。两者共用一套队列、重试与成本统计内核；`version.edit_id UNIQUE` 从数据库层保证单节点单产出。
 
 文件布局：`<app_data>/assets/{sha256}.png`、`<app_data>/versions/{id}.webp`、`<app_data>/masks/{id}.png`、`<app_data>/thumbs/{id}.jpg`（256px）。GC：启动时清理无引用的 `versions`/`masks`，TTL 7 天。
 
@@ -459,6 +607,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
   },
   "dependencies": {
     "react": "^19", "react-dom": "^19", "zustand": "^5",
+    "@base-ui/react": "^1", "lucide-react": "^0.5",
+    "class-variance-authority": "^0.7", "clsx": "^2", "tailwind-merge": "^3",
+    "react-resizable-panels": "^2", "sonner": "^2",
     "@tauri-apps/api": "^2", "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-fs": "^2", "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-updater": "^2"
@@ -619,7 +770,7 @@ strip = true
 
 | 阶段 | 范围 | 验收 |
 |---|---|---|
-| **M1 单张生产**（1–2 周） | 导入素材 → 涂蒙版 → `images/edits` → paste-back → 按规格导出 | 一张人像"换衣服颜色"只改衣服；原图字节不变；导出尺寸/命名符合规格 |
+| **M1 会话单图生产**（1–2 周） | 新建会话 → 拖图/输提示词（可选蒙版）→ 底部追加节点 + 会话单活锁/停止 → 基于已完成节点二次创作（血缘追溯）→ 按规格导出 | 拖图提交后节点底部追加并锁定输入台；完成后可基于该节点二创形成 `↳ 基于 #1` 链路；原图只读；按规格导出尺寸/命名正确 |
 | **M2 批量生产**（2–3 周） | 批次矩阵（素材×模板×规格）、成本预估与熔断、断点续跑、批次报告 | 20 张 × 2 规格排队不卡 UI；中途杀进程重启能续跑；超预算自动暂停 |
 | **M3 双平台发版**（1 周） | CI 出 Windows + macOS（universal、签名公证）+ updater | 打 tag 出全部产物；Mac 双击无警告；两平台都能自动更新 |
 | **M4 规模扩展**（可选） | 多 provider 路由与故障切换、风格模板库、快捷键自定义 | 切换 provider 不改 UI 代码；单 provider 挂掉自动降级 |
