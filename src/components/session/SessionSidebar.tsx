@@ -1,6 +1,9 @@
 import { useState } from "react";
 import {
+  FolderKanban,
+  Images,
   Layers,
+  ListTodo,
   MessageSquare,
   Plus,
   Settings,
@@ -12,11 +15,30 @@ import { cn } from "@/lib/utils";
 import { useSessionStore } from "@/stores/sessionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 
+export type AppRoute = "sessions" | "library" | "batch" | "queue";
+
 interface SessionSidebarProps {
+  activeRoute: AppRoute;
+  onNavigate: (route: AppRoute) => void;
   onOpenSettings: () => void;
 }
 
-export function SessionSidebar({ onOpenSettings }: SessionSidebarProps) {
+const NAV_ITEMS: Array<{
+  id: AppRoute;
+  label: string;
+  icon: typeof MessageSquare;
+}> = [
+  { id: "sessions", label: "创作会话", icon: MessageSquare },
+  { id: "library", label: "素材库", icon: Images },
+  { id: "batch", label: "批量生产", icon: FolderKanban },
+  { id: "queue", label: "全局队列", icon: ListTodo },
+];
+
+export function SessionSidebar({
+  activeRoute,
+  onNavigate,
+  onOpenSettings,
+}: SessionSidebarProps) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const selectSession = useSessionStore((s) => s.selectSession);
@@ -52,13 +74,38 @@ export function SessionSidebar({ onOpenSettings }: SessionSidebarProps) {
         </span>
       </div>
 
+      {/* Primary navigation */}
+      <nav className="border-b border-border-subtle p-2 space-y-0.5">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeRoute === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onNavigate(item.id)}
+              className={cn(
+                "flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer",
+                active
+                  ? "bg-active text-fg-primary"
+                  : "text-fg-secondary hover:bg-hover hover:text-fg-primary",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       {/* New session action */}
-      <div className="p-2.5">
+      <div className="p-2.5 pb-1.5">
         <Button
           variant="primary"
           size="md"
           className="w-full justify-center"
           onClick={() => {
+            onNavigate("sessions");
             void createSession();
           }}
         >
@@ -69,18 +116,22 @@ export function SessionSidebar({ onOpenSettings }: SessionSidebarProps) {
 
       {/* Session list */}
       <div className="flex-1 overflow-y-auto px-2 pb-2">
-        <div className="mb-1.5 px-2 text-[11px] font-medium text-fg-muted">
-          创作会话
+        <div className="mb-1.5 mt-1 px-2 text-[11px] font-medium text-fg-muted">
+          最近会话
         </div>
         <div className="space-y-0.5">
           {sessions.map((session) => {
-            const active = session.id === activeSessionId;
+            const active =
+              activeRoute === "sessions" && session.id === activeSessionId;
             const isEditing = editingId === session.id;
             return (
               <div
                 key={session.id}
                 onClick={() => {
-                  if (!isEditing) void selectSession(session.id);
+                  if (!isEditing) {
+                    onNavigate("sessions");
+                    void selectSession(session.id);
+                  }
                 }}
                 onDoubleClick={() => {
                   setEditingId(session.id);

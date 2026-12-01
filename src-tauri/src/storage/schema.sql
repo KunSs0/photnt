@@ -26,12 +26,16 @@ CREATE TABLE IF NOT EXISTS preset (
 CREATE TABLE IF NOT EXISTS batch (
   id TEXT PRIMARY KEY,
   project_id TEXT REFERENCES project(id),
+  name TEXT NOT NULL DEFAULT '未命名批次',
   prompt_template TEXT NOT NULL,
+  specs_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL,
   total INTEGER NOT NULL DEFAULT 0,
   done INTEGER NOT NULL DEFAULT 0,
-  est_cost_usd REAL,
-  cost_cap_usd REAL,
+  est_cost_usd REAL NOT NULL DEFAULT 0.0,
+  spent_cost_usd REAL NOT NULL DEFAULT 0.0,
+  cost_cap_usd REAL NOT NULL DEFAULT 5.0,
+  pause_reason TEXT,
   created_at INTEGER NOT NULL,
   finished_at INTEGER
 );
@@ -56,6 +60,7 @@ CREATE TABLE IF NOT EXISTS edit (
   asset_id TEXT REFERENCES asset(id) ON DELETE SET NULL,
   input_asset_ids_json TEXT,
   batch_id TEXT REFERENCES batch(id) ON DELETE CASCADE,
+  spec_id TEXT,
   prompt TEXT NOT NULL,
   mask_path TEXT,
   params_json TEXT NOT NULL,

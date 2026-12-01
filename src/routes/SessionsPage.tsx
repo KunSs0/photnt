@@ -4,35 +4,30 @@ import { toast } from "sonner";
 import { ExportDialog } from "@/components/export/ExportDialog";
 import { MaskModal } from "@/components/mask/MaskModal";
 import { ComposerBar } from "@/components/session/ComposerBar";
-import { SessionSidebar } from "@/components/session/SessionSidebar";
 import { TaskNodeCard } from "@/components/session/TaskNodeCard";
-import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { isTauriRuntime, tauriService, toAssetUrl } from "@/services/tauri";
 import { useMaskStore } from "@/stores/maskStore";
 import { useSessionStore } from "@/stores/sessionStore";
-import { useSettingsStore } from "@/stores/settingsStore";
 import type { TaskNode } from "@/types/domain";
 
-export function SessionsPage() {
+interface SessionsPageProps {
+  onPromoteNodeToBatch: (node: TaskNode) => void;
+}
+
+export function SessionsPage({ onPromoteNodeToBatch }: SessionsPageProps) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeSessionId = useSessionStore((s) => s.activeSessionId);
   const nodes = useSessionStore((s) => s.nodes);
   const progressByNodeId = useSessionStore((s) => s.progressByNodeId);
   const highlightedNodeId = useSessionStore((s) => s.highlightedNodeId);
-  const bootstrap = useSessionStore((s) => s.bootstrap);
   const startRemixFromNode = useSessionStore((s) => s.startRemixFromNode);
   const retryNode = useSessionStore((s) => s.retryNode);
   const stopActiveNode = useSessionStore((s) => s.stopActiveNode);
   const highlightNode = useSessionStore((s) => s.highlightNode);
   const attachDroppedPaths = useSessionStore((s) => s.attachDroppedPaths);
-  const handleProgress = useSessionStore((s) => s.handleProgress);
-  const handleDone = useSessionStore((s) => s.handleDone);
-  const handleError = useSessionStore((s) => s.handleError);
-  const loadSettings = useSettingsStore((s) => s.load);
   const openMaskEditor = useMaskStore((s) => s.openMaskEditor);
   const clearConfirmedMask = useMaskStore((s) => s.clearConfirmedMask);
 
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportNode, setExportNode] = useState<TaskNode | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [preview, setPreview] = useState<{ src: string; label: string } | null>(
@@ -45,45 +40,24 @@ export function SessionsPage() {
     (n) => n.status === "running" || n.status === "queued",
   );
 
-  // Initial boot + Tauri event subscriptions
+  // Drag & drop listener for active session workstation
   useEffect(() => {
-    void loadSettings();
-    void bootstrap();
-
     if (!isTauriRuntime()) return;
-
-    let unlistenAll: Array<() => void> = [];
-    void Promise.all([
-      tauriService.onJobProgress(handleProgress),
-      tauriService.onJobDone((ev) => {
-        handleDone(ev);
-        toast.success(`节点 #${ev.node.seq} 已完成`);
-      }),
-      tauriService.onJobError((ev) => {
-        handleError(ev);
-        toast.error(ev.message);
-      }),
-      tauriService.onFileDrop(
+    let unlisten: (() => void) | undefined;
+    void tauriService
+      .onFileDrop(
         (hover) => setDraggingFiles(hover),
         (paths) => {
           void attachDroppedPaths(paths);
         },
-      ),
-    ]).then((fns) => {
-      unlistenAll = fns;
-    });
-
+      )
+      .then((fn) => {
+        unlisten = fn;
+      });
     return () => {
-      unlistenAll.forEach((fn) => fn());
+      unlisten?.();
     };
-  }, [
-    attachDroppedPaths,
-    bootstrap,
-    handleDone,
-    handleError,
-    handleProgress,
-    loadSettings,
-  ]);
+  }, [attachDroppedPaths]);
 
   // Auto-scroll to bottom whenever new node is appended
   useEffect(() => {
@@ -122,92 +96,89 @@ export function SessionsPage() {
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
 
   return (
-    <div className="relative flex h-full w-full overflow-hidden bg-app text-fg-primary">
-      <SessionSidebar onOpenSettings={() => setSettingsOpen(true)} />
+    <main className="relative flex min-w-0 flex-1 flex-col bg-canvas">
+      {/* Session top bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle bg-app px-5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <h1 className="truncate text-sm font-semibold text-fg-primary">
+            {activeSession?.title ?? "未命名会话"}
+          </h1>
+          <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[11px] text-fg-muted tabular-nums">
+            {nodes.length} 个节点
+          </span>
+        </div>
+        <div className="flex items-center gap-3 text-xs text-fg-muted tabular-nums">
+          <span>
+            累计成本:{" "}
+            {activeSession && activeSession.totalCostUsd > 0
+              ? `$${activeSession.totalCostUsd.toFixed(4)}`
+              : "—"}
+          </span>
+        </div>
+      </header>
 
-      {/* Main workstation column */}
-      <main className="flex min-w-0 flex-1 flex-col bg-canvas">
-        {/* Session top bar */}
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border-subtle bg-app px-5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <h1 className="truncate text-sm font-semibold text-fg-primary">
-              {activeSession?.title ?? "未命名会话"}
-            </h1>
-            <span className="rounded-[4px] bg-hover px-1.5 py-0.5 text-[11px] text-fg-muted tabular-nums">
-              {nodes.length} 个节点
-            </span>
-          </div>
-          <div className="flex items-center gap-3 text-xs text-fg-muted tabular-nums">
-            <span>
-              累计成本:{" "}
-              {activeSession && activeSession.totalCostUsd > 0
-                ? `$${activeSession.totalCostUsd.toFixed(4)}`
-                : "—"}
-            </span>
-          </div>
-        </header>
-
-        {/* Task node stream (appended at bottom) */}
-        <section className="flex-1 overflow-y-auto px-5 py-5">
-          <div className="mx-auto max-w-4xl space-y-4">
-            {nodes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-border-default bg-surface/50 px-6 py-16 text-center">
-                <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[8px] border border-border-default bg-surface">
-                  <Sparkles className="h-4 w-4 text-fg-secondary" />
-                </div>
-                <p className="text-sm font-medium text-fg-primary">
-                  拖入图片并输入提示词，开始第一个任务节点
-                </p>
-                <p className="mt-1.5 max-w-md text-xs leading-relaxed text-fg-muted">
-                  支持拖入多张参考图与局部涂蒙版，每次提交固定产出 1
-                  张成品图并追加在会话底部；完成后可 A/B 对比、规格化导出，或基于任意已完成节点二次创作。
-                </p>
+      {/* Task node stream (appended at bottom) */}
+      <section className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="mx-auto max-w-4xl space-y-4">
+          {nodes.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-[10px] border border-dashed border-border-default bg-surface/50 px-6 py-16 text-center">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[8px] border border-border-default bg-surface">
+                <Sparkles className="h-4 w-4 text-fg-secondary" />
               </div>
-            ) : (
-              nodes.map((node) => {
-                const parentNode = node.parentNodeId
-                  ? nodeById.get(node.parentNodeId)
-                  : undefined;
-                const compareBeforeSrc = parentNode?.output
-                  ? toAssetUrl(parentNode.output.path)
-                  : node.inputAssets[0]
-                    ? toAssetUrl(node.inputAssets[0].path)
-                    : null;
-                const compareBeforeLabel = parentNode?.output
-                  ? `父节点 #${parentNode.seq}`
-                  : node.inputAssets[0]?.name ?? "原图";
+              <p className="text-sm font-medium text-fg-primary">
+                拖入图片并输入提示词，开始第一个任务节点
+              </p>
+              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-fg-muted">
+                支持拖入多张参考图与局部涂蒙版，每次提交固定产出 1
+                张成品图并追加在会话底部；完成后可 A/B
+                对比、规格化导出，或基于任意已完成节点二次创作。
+              </p>
+            </div>
+          ) : (
+            nodes.map((node) => {
+              const parentNode = node.parentNodeId
+                ? nodeById.get(node.parentNodeId)
+                : undefined;
+              const compareBeforeSrc = parentNode?.output
+                ? toAssetUrl(parentNode.output.path)
+                : node.inputAssets[0]
+                  ? toAssetUrl(node.inputAssets[0].path)
+                  : null;
+              const compareBeforeLabel = parentNode?.output
+                ? `父节点 #${parentNode.seq}`
+                : (node.inputAssets[0]?.name ?? "原图");
 
-                return (
-                  <TaskNodeCard
-                    key={node.id}
-                    node={node}
-                    compareBeforeSrc={compareBeforeSrc}
-                    compareBeforeLabel={compareBeforeLabel}
-                    progress={progressByNodeId[node.id]}
-                    highlighted={highlightedNodeId === node.id}
-                    sessionLocked={sessionLocked}
-                    onJumpToNode={handleJumpToNode}
-                    onRemix={(target) => {
-                      clearConfirmedMask();
-                      startRemixFromNode(target);
-                      toast.info(`已载入节点 #${target.seq} 作为二次创作基准图`);
-                    }}
-                    onRemixWithMask={handleRemixWithMask}
-                    onRetry={(target) => void handleRetry(target)}
-                    onStop={() => void stopActiveNode()}
-                    onExport={(target) => setExportNode(target)}
-                    onPreview={(src, label) => setPreview({ src, label })}
-                  />
-                );
-              })
-            )}
-            <div ref={bottomRef} />
-          </div>
-        </section>
+              return (
+                <TaskNodeCard
+                  key={node.id}
+                  node={node}
+                  compareBeforeSrc={compareBeforeSrc}
+                  compareBeforeLabel={compareBeforeLabel}
+                  progress={progressByNodeId[node.id]}
+                  highlighted={highlightedNodeId === node.id}
+                  sessionLocked={sessionLocked}
+                  onJumpToNode={handleJumpToNode}
+                  onRemix={(target) => {
+                    clearConfirmedMask();
+                    startRemixFromNode(target);
+                    toast.info(`已载入节点 #${target.seq} 作为二次创作基准图`);
+                  }}
+                  onRemixWithMask={handleRemixWithMask}
+                  onPromoteToBatch={onPromoteNodeToBatch}
+                  onRetry={(target) => void handleRetry(target)}
+                  onStop={() => void stopActiveNode()}
+                  onExport={(target) => setExportNode(target)}
+                  onPreview={(src, label) => setPreview({ src, label })}
+                />
+              );
+            })
+          )}
+          <div ref={bottomRef} />
+        </div>
+      </section>
 
-        {/* Bottom composer bar */}
-        <ComposerBar />
-      </main>
+      {/* Bottom composer bar */}
+      <ComposerBar />
 
       {/* Drag & drop overlay */}
       {draggingFiles && (
@@ -255,7 +226,6 @@ export function SessionsPage() {
         sessionTitle={activeSession?.title ?? "photnt"}
         onClose={() => setExportNode(null)}
       />
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
-    </div>
+    </main>
   );
 }

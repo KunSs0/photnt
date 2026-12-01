@@ -1,3 +1,5 @@
+pub mod batch_repo;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -44,10 +46,12 @@ impl Storage {
         let db_path = data_dir.join("photnt.db");
         let conn = Connection::open(db_path)?;
         conn.execute_batch(SCHEMA_SQL)?;
-        Ok(Self {
+        let storage = Self {
             conn: Mutex::new(conn),
             data_dir,
-        })
+        };
+        storage.run_migrations_and_recovery()?;
+        Ok(storage)
     }
 
     #[cfg(test)]
@@ -58,10 +62,12 @@ impl Storage {
         }
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA_SQL)?;
-        Ok(Self {
+        let storage = Self {
             conn: Mutex::new(conn),
             data_dir,
-        })
+        };
+        storage.run_migrations_and_recovery()?;
+        Ok(storage)
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -72,7 +78,7 @@ impl Storage {
         self.data_dir.join(rel)
     }
 
-    fn now_ms() -> i64 {
+    pub(crate) fn now_ms() -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
@@ -433,8 +439,8 @@ impl Storage {
                     };
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                        row.get::<_, Option<i64>>(2)?.unwrap_or(0),
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, Option<i64>>(4)?,
                         input_ids_json,

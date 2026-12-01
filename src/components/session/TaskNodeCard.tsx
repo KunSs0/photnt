@@ -29,6 +29,7 @@ interface TaskNodeCardProps {
   onJumpToNode: (nodeId: string) => void;
   onRemix: (node: TaskNode) => void;
   onRemixWithMask: (node: TaskNode) => void;
+  onPromoteToBatch?: (node: TaskNode) => void;
   onRetry: (node: TaskNode) => void;
   onStop: () => void;
   onExport: (node: TaskNode) => void;
@@ -62,6 +63,7 @@ export function TaskNodeCard({
   onJumpToNode,
   onRemix,
   onRemixWithMask,
+  onPromoteToBatch,
   onRetry,
   onStop,
   onExport,
@@ -304,6 +306,16 @@ export function TaskNodeCard({
               </div>
 
               <div className="flex items-center gap-2">
+                {onPromoteToBatch && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => onPromoteToBatch(node)}
+                    title="将此节点提示词带入批量生产矩阵"
+                  >
+                    发起批量
+                  </Button>
+                )}
                 <Button
                   variant="secondary"
                   size="sm"

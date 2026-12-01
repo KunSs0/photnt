@@ -136,3 +136,101 @@ export interface ExportRequest {
   format: "png" | "jpg" | "webp";
   quality: number;
 }
+
+export interface Preset {
+  id: string;
+  name: string;
+  kind: string;
+  specJson: string;
+  createdAt: number;
+}
+
+export interface BatchSpecTarget {
+  specId: string;
+  label: string;
+  width: number | null;
+  height: number | null;
+  fitMode: "cover" | "contain";
+  format: "png" | "jpg" | "webp";
+  quality: number;
+}
+
+export type BatchStatus = "draft" | "running" | "paused" | "done" | "failed";
+
+export interface BatchSummary {
+  id: string;
+  name: string;
+  promptTemplate: string;
+  status: BatchStatus;
+  total: number;
+  done: number;
+  failed: number;
+  running: number;
+  estCostUsd: number;
+  spentCostUsd: number;
+  costCapUsd: number;
+  pauseReason: string | null;
+  createdAt: number;
+  finishedAt: number | null;
+}
+
+export interface BatchUnit {
+  id: string;
+  batchId: string;
+  seq: number;
+  asset: Asset | null;
+  specId: string;
+  prompt: string;
+  params: NodeParams;
+  status: NodeStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  model: string;
+  createdAt: number;
+  finishedAt: number | null;
+  output: NodeOutput | null;
+}
+
+export interface BatchCreateRequest {
+  name: string;
+  assetIds: string[];
+  promptTemplates: string[];
+  specs: BatchSpecTarget[];
+  params: NodeParams;
+  costCapUsd: number;
+  maxUnits?: number;
+}
+
+export interface BatchCreatedResponse {
+  batch: BatchSummary;
+  units: BatchUnit[];
+}
+
+export interface BatchExportResult {
+  targetDir: string;
+  exportedCount: number;
+  reportPath: string;
+}
+
+export interface BatchEventPayload {
+  batch: BatchSummary;
+  unitId: string | null;
+  reason: string | null;
+}
+
+export interface QueueJobItem {
+  id: string;
+  kind: "session" | "batch";
+  parentId: string;
+  parentTitle: string;
+  seq: number;
+  prompt: string;
+  status: NodeStatus;
+  model: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+  costUsd: number | null;
+  latencyMs: number | null;
+  createdAt: number;
+  finishedAt: number | null;
+}

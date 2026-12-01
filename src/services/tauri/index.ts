@@ -5,12 +5,20 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   Asset,
+  BatchCreateRequest,
+  BatchCreatedResponse,
+  BatchEventPayload,
+  BatchExportResult,
+  BatchSummary,
+  BatchUnit,
   ExportRequest,
   JobDoneEvent,
   JobErrorEvent,
   JobProgressEvent,
   NodeSubmitRequest,
+  Preset,
   ProbeResult,
+  QueueJobItem,
   Session,
   TaskNode,
 } from "@/types/domain";
@@ -96,11 +104,62 @@ export const tauriService = {
   importAssets(paths: string[]): Promise<Asset[]> {
     return invoke<Asset[]>("asset_import", { paths });
   },
+  importFolder(folderPath: string): Promise<Asset[]> {
+    return invoke<Asset[]>("asset_import_folder", { folderPath });
+  },
   listAssets(): Promise<Asset[]> {
     return invoke<Asset[]>("asset_list");
   },
   exportImage(req: ExportRequest): Promise<string> {
     return invoke<string>("export_image", { req });
+  },
+
+  // Presets, Batches & Global Queue
+  listPresets(): Promise<Preset[]> {
+    return invoke<Preset[]>("preset_list");
+  },
+  savePreset(params: {
+    id?: string | null;
+    name: string;
+    kind: string;
+    specJson: string;
+  }): Promise<Preset> {
+    return invoke<Preset>("preset_save", {
+      id: params.id ?? null,
+      name: params.name,
+      kind: params.kind,
+      specJson: params.specJson,
+    });
+  },
+  deletePreset(id: string): Promise<void> {
+    return invoke<void>("preset_delete", { id });
+  },
+  listBatches(): Promise<BatchSummary[]> {
+    return invoke<BatchSummary[]>("batch_list");
+  },
+  getBatchUnits(batchId: string): Promise<BatchUnit[]> {
+    return invoke<BatchUnit[]>("batch_get_units", { batchId });
+  },
+  createBatch(req: BatchCreateRequest): Promise<BatchCreatedResponse> {
+    return invoke<BatchCreatedResponse>("batch_create", { req });
+  },
+  startBatch(batchId: string): Promise<BatchSummary> {
+    return invoke<BatchSummary>("batch_start", { batchId });
+  },
+  pauseBatch(batchId: string): Promise<BatchSummary> {
+    return invoke<BatchSummary>("batch_pause", { batchId });
+  },
+  retryFailedBatch(batchId: string): Promise<BatchSummary> {
+    return invoke<BatchSummary>("batch_retry_failed", { batchId });
+  },
+  deleteBatch(batchId: string): Promise<void> {
+    return invoke<void>("batch_delete", { batchId });
+  },
+  exportBatch(batchId: string, targetDir: string): Promise<BatchExportResult> {
+    return invoke<BatchExportResult>("batch_export", { batchId, targetDir });
+  },
+  listQueueJobs(limit = 200): Promise<QueueJobItem[]> {
+    return invoke<QueueJobItem[]>("queue_list", { limit });
   },
 
   // File Dialogs
@@ -116,6 +175,15 @@ export const tauriService = {
     });
     if (!selected) return [];
     return Array.isArray(selected) ? selected : [selected];
+  },
+
+  async pickDirectory(): Promise<string | null> {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+    });
+    if (!selected || Array.isArray(selected)) return null;
+    return selected;
   },
 
   async pickExportPath(
@@ -147,6 +215,13 @@ export const tauriService = {
   },
   onJobError(handler: (payload: JobErrorEvent) => void): Promise<UnlistenFn> {
     return listen<JobErrorEvent>("job://error", (e) => handler(e.payload));
+  },
+  onBatchUpdate(
+    handler: (payload: BatchEventPayload) => void,
+  ): Promise<UnlistenFn> {
+    return listen<BatchEventPayload>("batch://update", (e) =>
+      handler(e.payload),
+    );
   },
   onFileDrop(
     onHover: (dragging: boolean) => void,
