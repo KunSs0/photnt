@@ -47,14 +47,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # macOS：universal（Intel + Apple Silicon），签名与公证在 CI 内完成
+          # macOS：universal（Intel + Apple Silicon）
           - platform: macos-14
             name: macOS universal (dmg)
-            args: '--target universal-apple-darwin'
+            args: '--target universal-apple-darwin --bundles dmg'
           # Windows 10/11 x64
           - platform: windows-latest
             name: Windows (msi + nsis)
-            args: ''
+            args: '--bundles msi,nsis'
         # 只发 Windows 与 macOS；Linux 不在发布范围（见 ARCHITECTURE §2 D9）
     runs-on: ${{ matrix.platform }}
 
@@ -120,9 +120,13 @@ jobs:
             > macOS 首次打开若提示"无法验证开发者"，请 **右键 → 打开** 一次，或执行
             > `xattr -dr com.apple.quarantine /Applications/Photnt.app`。
 
-            API Key 只保存在本机钥匙串，首次使用请在「设置 → Provider」填入自己的
-            `baseUrl` / `apiKey` / `model`。
-          releaseDraft: true          # 先建草稿，人工验证产物后再 Publish
+            ### 核心特性
+            - 暗房中性灰桌面工作台：会话级任务流、局部蒙版重绘与 paste-back 羽化回贴
+            - 全屏大屏 A/B 对比（卷帘对比、左右并排同步缩放平移、按住 Space 瞬时看原图）
+            - 素材库拖拽导入、成品一键入库与提示词 `@` 引用
+            - 内置 9 个专业修图 Skill（支持按钮面板与提示词 `/` 快捷呼出）
+            - 尺寸 `auto` 自动跟随参考图比例，默认保护人物/生物/物件比例
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
 
